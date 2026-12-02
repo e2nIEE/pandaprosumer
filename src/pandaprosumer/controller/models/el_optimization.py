@@ -27,11 +27,11 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
         index=None,
         solver_name="appsi_highs",
         horizon_steps=12,
-        contract_penalty_eur_per_mwh=10000.0,
+        contract_penalty_factor=0.5,
         chp_start_cost_eur=5.0,
         flex_revenue_eur_per_mwh=200.0,
         ev_charge_revenue_eur_per_mwh=400.0,
-        grid_export_revenue_eur_per_mwh=20.0,
+        grid_export_revenue_factor=0.1,
         chp_eta_el=0.36,
         # request_tolerance_kw=1e-6,
         soc_target=0.90,
@@ -58,8 +58,8 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
                 "horizon_steps must be at least 1."
             )
 
-        self.contract_penalty_eur_per_mwh = float(
-            contract_penalty_eur_per_mwh
+        self.contract_penalty_factor = float(
+            contract_penalty_factor
         )
         self.chp_start_cost_eur = float(chp_start_cost_eur)
         self.flex_revenue_eur_per_mwh = float(
@@ -68,8 +68,8 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
         self.ev_charge_revenue_eur_per_mwh = float(
             ev_charge_revenue_eur_per_mwh
         )
-        self.grid_export_revenue_eur_per_mwh = float(
-            grid_export_revenue_eur_per_mwh
+        self.grid_export_revenue_factor = float(
+            grid_export_revenue_factor
         )
         self.chp_eta_el = float(chp_eta_el)
         # self.request_tolerance_kw = float(
@@ -400,6 +400,52 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
             rule=contract_rule,
         )
 
+        if not np.all(np.isfinite(electricity_price)):
+            raise ValueError("Die Strompreise müssen endlich sein.")
+
+        finite_contract_steps = [
+            t for t in model.T if np.isfinite(contract[t])
+        ]
+
+        for t in finite_contract_steps:
+            upper_bound = model.p_grid_kw[t].ub
+            if (
+                    contract[t] < 0
+                    or upper_bound is None
+                    or not np.isfinite(upper_bound)
+                    or upper_bound < 0
+            ):
+                raise ValueError(
+                    "Vertragsgrenzen müssen nichtnegativ und "
+                    "Netzbezugsobergrenzen endlich sein."
+                )
+
+        model.contract_finite_steps = pyo.Set(initialize=finite_contract_steps)
+        model.contract_violation_active = pyo.Var(
+            model.contract_finite_steps,
+            domain=pyo.Binary,
+        )
+
+        model.contract_violation_upper_active = pyo.Constraint(
+            model.contract_finite_steps,
+            rule=lambda m, t: (
+                    m.contract_violation_kw[t]
+                    <= max(
+                0.0,
+                float(m.p_grid_kw[t].ub) - float(contract[t]),
+            ) * m.contract_violation_active[t]
+            ),
+        )
+
+        model.contract_violation_upper_actual = pyo.Constraint(
+            model.contract_finite_steps,
+            rule=lambda m, t: (
+                    m.contract_violation_kw[t]
+                    <= m.p_grid_kw[t]
+                    - float(contract[t]) * m.contract_violation_active[t]
+            ),
+        )
+
         # max_flex_kw = min(
         #     p_flex_request_kw,
         #     p_grid_baseline_kw,
@@ -512,12 +558,21 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
             ),
         )
 
+        # model.contract_cost_t = pyo.Expression(
+        #     model.T,
+        #     rule=lambda m, t: (
+        #         energy_factor
+        #         * self.contract_penalty_eur_per_mwh
+        #         * m.contract_violation_kw[t]
+        #     ),
+        # )
         model.contract_cost_t = pyo.Expression(
             model.T,
             rule=lambda m, t: (
-                energy_factor
-                * self.contract_penalty_eur_per_mwh
-                * m.contract_violation_kw[t]
+                    energy_factor
+                    * self.contract_penalty_factor
+                    * float(electricity_price[t])
+                    * m.contract_violation_kw[t]
             ),
         )
 
@@ -548,11 +603,20 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
             )
         )
 
+        # model.grid_export_revenue_t = pyo.Expression(
+        #     model.T,
+        #     rule=lambda m, t: (
+        #             energy_factor
+        #             * self.grid_export_revenue_eur_per_mwh
+        #             * m.p_grid_export_kw[t]
+        #     ),
+        # )
         model.grid_export_revenue_t = pyo.Expression(
             model.T,
             rule=lambda m, t: (
                     energy_factor
-                    * self.grid_export_revenue_eur_per_mwh
+                    * self.grid_export_revenue_factor
+                    * float(electricity_price[t])
                     * m.p_grid_export_kw[t]
             ),
         )

@@ -109,6 +109,7 @@ hourly_data["electricity_price_eur_per_mwh"] = (
 
 # Konstanter Gaspreis
 hourly_data["gas_price_eur_per_mwh"] = 40.0
+hourly_data["flex_revenue_eur_per_mwh"] = 200
 
 hourly_data["cycle"] = 1
 hourly_data["t_intake_k"] = 298.15
@@ -145,6 +146,7 @@ input_params = [
     "p_ev_charge_kw",
     "electricity_price_eur_per_mwh",
     "gas_price_eur_per_mwh",
+    "flex_revenue_eur_per_mwh",
     "cycle",
     "t_intake_k",
 ]
@@ -157,6 +159,7 @@ result_params = [
     "p_ev_charge_cp_kw",
     "electricity_price_cp_eur_per_mwh",
     "gas_price_cp_eur_per_mwh",
+    "flex_revenue_cp_eur_per_mwh",
     "cycle_cp",
     "t_intake_cp_k",
 ]
@@ -192,6 +195,7 @@ forecast_columns = [
     "p_contract_kw",
     "electricity_price_eur_per_mwh",
     "gas_price_eur_per_mwh",
+    "flex_revenue_eur_per_mwh"
 ]
 
 optimization_index = create_controlled_electrical_optimization_mpc(
@@ -202,13 +206,12 @@ optimization_index = create_controlled_electrical_optimization_mpc(
     order=0,
     solver_name="appsi_highs",
     horizon_steps=24,
-    contract_penalty_eur_per_mwh=1000.0,
+    contract_penalty_factor=0.5,
     chp_start_cost_eur=50.0,
     soc_target=0.80,
     weight_soc=2000.0,
-    flex_revenue_eur_per_mwh=150.0,
-    ev_charge_revenue_eur_per_mwh=150.0,
-    grid_export_revenue_eur_per_mwh=20.0,
+    ev_charge_revenue_eur_per_mwh=100.0,
+    grid_export_revenue_factor=0.1,
     forecast_data=time_series_data[forecast_columns].copy(),
     pad_forecast_end=True,
 )
@@ -499,14 +502,14 @@ ax[0].legend(loc="upper left")
 
 # 3. Battery SOC and CHP output
 ax_chp = ax[2]
-# ax_soc = ax_chp.twinx()
+ax_soc = ax_chp.twinx()
 
-# ax_soc.step(
-#     x,
-#     results["dispatch_battery_soc"] * 100.0,
-#     color="tab:purple",
-#     label="Battery SOC",
-# )
+ax_soc.step(
+    x,
+    results["dispatch_battery_soc"] * 100.0,
+    color="tab:purple",
+    label="Battery SOC",
+)
 
 ax_chp.step(
     x,
@@ -516,7 +519,7 @@ ax_chp.step(
     label="CHP output",
 )
 
-# ax_soc.set_ylabel("SOC [%]")
+ax_soc.set_ylabel("SOC [%]")
 ax_chp.set_ylabel("CHP power [kW]")
 combined_legend(ax_chp)
 
