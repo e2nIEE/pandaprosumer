@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pyomo.environ as pyo
 from pyomo.opt import SolverStatus, TerminationCondition
-import math
+
 from pandaprosumer.controller.base import BasicProsumerController
 
 
@@ -15,7 +15,25 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
 
     Positive battery power represents discharging.
     Negative battery power represents charging.
+
+    Forecast inputs (known ahead over the horizon) are taken from
+    ``forecast_data``. The flexibility revenue is one of those forecast
+    time series and is read for the current step.
+
+    The external flexibility request itself is deliberately NOT part of the
+    forecast: it is only known spontaneously in each step via the mapped
+    input ``p_flex_kw`` and is honored for the current step only.
     """
+
+    FORECAST_COLUMNS = (
+        "p_el_demand_kw",
+        "p_pv_in_kw",
+        "p_ev_charge_kw",
+        "p_contract_kw",
+        "electricity_price_eur_per_mwh",
+        "gas_price_eur_per_mwh",
+        "flex_revenue_eur_per_mwh",
+    )
 
     def __init__(
         self,
@@ -29,11 +47,9 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
         horizon_steps=12,
         contract_penalty_factor=0.5,
         chp_start_cost_eur=5.0,
-        flex_revenue_eur_per_mwh=200.0,
         ev_charge_revenue_eur_per_mwh=400.0,
         grid_export_revenue_factor=0.1,
         chp_eta_el=0.36,
-        # request_tolerance_kw=1e-6,
         soc_target=0.90,
         weight_soc=1e5,
         forecast_data=None,
@@ -62,9 +78,6 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
             contract_penalty_factor
         )
         self.chp_start_cost_eur = float(chp_start_cost_eur)
-        self.flex_revenue_eur_per_mwh = float(
-            flex_revenue_eur_per_mwh
-        )
         self.ev_charge_revenue_eur_per_mwh = float(
             ev_charge_revenue_eur_per_mwh
         )
@@ -72,9 +85,6 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
             grid_export_revenue_factor
         )
         self.chp_eta_el = float(chp_eta_el)
-        # self.request_tolerance_kw = float(
-        #     request_tolerance_kw
-        # )
         self.soc_target = float(soc_target)
         self.weight_soc = float(weight_soc)
 
@@ -103,6 +113,18 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
         if forecast_data.index.duplicated().any():
             raise ValueError(
                 "forecast_data contains duplicate timestamps."
+            )
+
+        missing_columns = [
+            column
+            for column in self.FORECAST_COLUMNS
+            if column not in forecast_data.columns
+        ]
+
+        if missing_columns:
+            raise ValueError(
+                "forecast_data is missing the required "
+                f"columns: {missing_columns}."
             )
 
         self.forecast_data = forecast_data.sort_index()
@@ -194,6 +216,39 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
 
         return horizon.to_numpy(dtype=float)
 
+    def extract_current_value(self, column):
+        """Return the forecast value of a column at the current time step."""
+        if self.current_time is None:
+            raise RuntimeError(
+                "The current simulation time has not been set."
+            )
+
+        if column not in self.forecast_data.columns:
+            raise KeyError(
+                f"Column '{column}' is missing in forecast_data."
+            )
+
+        series = pd.to_numeric(
+            self.forecast_data[column],
+            errors="coerce",
+        )
+
+        if self.current_time not in series.index:
+            raise ValueError(
+                f"No forecast value for {self.current_time} "
+                f"in column '{column}'."
+            )
+
+        value = float(series.loc[self.current_time])
+
+        if not np.isfinite(value):
+            raise ValueError(
+                f"The forecast value for {self.current_time} "
+                f"in column '{column}' must be finite."
+            )
+
+        return value
+
     def model_optimization(
         self,
         prosumer,
@@ -220,7 +275,12 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
         gas_price = self.extract_horizon(
             "gas_price_eur_per_mwh"
         )
+        flex_revenue = self.extract_current_value(
+            "flex_revenue_eur_per_mwh"
+        )
 
+        # The flexibility request is only known at the current step
+        # and therefore only affects the current step of the horizon.
         p_flex_request_kw = self._first_scalar(
             p_flex_kw
         )
@@ -309,8 +369,8 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
             domain=pyo.NonNegativeReals,
         )
 
-        # 1: Import möglich, Export gesperrt.
-        # 0: Export möglich, Import gesperrt.
+        # 1: import allowed, export blocked.
+        # 0: export allowed, import blocked.
         model.grid_import_mode = pyo.Var(
             model.T,
             domain=pyo.Binary,
@@ -328,7 +388,7 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
             model.T,
             rule=lambda m, t: (
                     m.p_grid_export_kw[t]
-                    <= 5000                         # ToDo: Hard coded
+                    <= 5000  # TODO: replace the hard-coded export limit
                     * (1 - m.grid_import_mode[t])
             ),
         )
@@ -401,7 +461,7 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
         )
 
         if not np.all(np.isfinite(electricity_price)):
-            raise ValueError("Die Strompreise müssen endlich sein.")
+            raise ValueError("Electricity prices must be finite.")
 
         finite_contract_steps = [
             t for t in model.T if np.isfinite(contract[t])
@@ -416,8 +476,8 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
                     or upper_bound < 0
             ):
                 raise ValueError(
-                    "Vertragsgrenzen müssen nichtnegativ und "
-                    "Netzbezugsobergrenzen endlich sein."
+                    "Contract limits must be non-negative and grid "
+                    "import upper bounds must be finite."
                 )
 
         model.contract_finite_steps = pyo.Set(initialize=finite_contract_steps)
@@ -446,33 +506,14 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
             ),
         )
 
-        # max_flex_kw = min(
-        #     p_flex_request_kw,
-        #     p_grid_baseline_kw,
-        # )
-        #
-        # model.p_flex_delivered_kw = pyo.Var(
-        #     domain=pyo.NonNegativeReals,
-        #     bounds=(0.0, max_flex_kw),
-        # )
-
-        # # if max_flex_kw > self.request_tolerance_kw:
-        # if max_flex_kw > 0:
-        #     model.flex_delivery = pyo.Constraint(
-        #         expr=(
-        #             model.p_grid_kw[t0]
-        #             + model.p_flex_delivered_kw
-        #             <= p_grid_baseline_kw
-        #         )
-        #     )
-        # else:
-        #     model.p_flex_delivered_kw.fix(0.0)
+        # Delivery is capped by both the current flexibility request
+        # and the current contract limit.
         contract_limit_kw = float(contract[t0])
 
         if np.isfinite(contract_limit_kw):
             if contract_limit_kw < 0.0:
                 raise ValueError(
-                    "Die Vertragsgrenze muss nichtnegativ sein."
+                    "The contract limit must be non-negative."
                 )
 
             max_flex_kw = min(
@@ -480,7 +521,7 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
                 contract_limit_kw,
             )
         else:
-            # Ohne endliche Vertragsgrenze keine solche Flexvergütung.
+            # Without a finite contract limit there is no flexibility revenue.
             max_flex_kw = 0.0
 
         model.p_flex_delivered_kw = pyo.Var(
@@ -496,7 +537,7 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
                     or not np.isfinite(float(grid_upper_bound_kw))
             ):
                 raise ValueError(
-                    "Eine endliche Netzbezugsobergrenze ist erforderlich."
+                    "A finite grid import upper bound is required."
                 )
 
             big_m_kw = max(
@@ -558,14 +599,6 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
             ),
         )
 
-        # model.contract_cost_t = pyo.Expression(
-        #     model.T,
-        #     rule=lambda m, t: (
-        #         energy_factor
-        #         * self.contract_penalty_eur_per_mwh
-        #         * m.contract_violation_kw[t]
-        #     ),
-        # )
         model.contract_cost_t = pyo.Expression(
             model.T,
             rule=lambda m, t: (
@@ -587,11 +620,12 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
             ),
         )
 
-        # Flexibility is rewarded only for the current MPC step.
+        # Flexibility is rewarded only for the current MPC step, with the
+        # flexibility revenue of the current step from the forecast data.
         model.flex_revenue_current_eur = pyo.Expression(
             expr=(
                 energy_factor
-                * self.flex_revenue_eur_per_mwh
+                * flex_revenue
                 * model.p_flex_delivered_kw
             )
         )
@@ -603,14 +637,6 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
             )
         )
 
-        # model.grid_export_revenue_t = pyo.Expression(
-        #     model.T,
-        #     rule=lambda m, t: (
-        #             energy_factor
-        #             * self.grid_export_revenue_eur_per_mwh
-        #             * m.p_grid_export_kw[t]
-        #     ),
-        # )
         model.grid_export_revenue_t = pyo.Expression(
             model.T,
             rule=lambda m, t: (
@@ -791,6 +817,9 @@ class ElectricalOptimizationControllerMPC(BasicProsumerController):
             ),
             "gas_price_eur_per_mwh": float(
                 gas_price[t0]
+            ),
+            "flex_revenue_eur_per_mwh": float(
+                flex_revenue
             ),
             "p_el_demand_kw": float(demand[t0]),
             "p_ev_charge_kw": float(ev[t0]),
@@ -1315,7 +1344,7 @@ class ElectricalOptimizationController(BasicProsumerController):
         Initialize the electrical optimization controller
 
         :param prosumer: The prosumer object
-        :param optimizationp_object: The optimization object
+        :param optimization_object: The optimization object
         :param order: The order of the controller
         :param level: The level of the controller
         :param in_service: The in-service status of the controller
@@ -1495,7 +1524,7 @@ class ElectricalOptimizationController(BasicProsumerController):
         model.chp_index = pyo.Set(initialize=chp_indices)
         model.battery_index = pyo.Set(initialize=battery_indices)
 
-        model.chp = pyo.Block( model.chp_index)
+        model.chp = pyo.Block(model.chp_index)
         model.battery = pyo.Block(model.battery_index)
 
         for index in model.chp_index:
@@ -1525,11 +1554,6 @@ class ElectricalOptimizationController(BasicProsumerController):
         else:
             model.contract_violation_zero = pyo.Constraint(expr=model.contract_violation == 0.0)
 
-        model.p_grid_import_kw = pyo.Var(domain=pyo.NonNegativeReals)
-        model.grid_import_lb = pyo.Constraint(
-            expr=model.p_grid_import_kw >= model.p_grid_kw
-        )
-
         # Term 3: Device preference objective based on 3 factors
         # 1. Previous CHP state (ON) - to ensure continuous operation instead of frequent change of state
         # 2. Previous CHP state (OFF) - P_request_kw is greater than requested threshold, request is large or sustained -> CHP is preferred
@@ -1549,49 +1573,26 @@ class ElectricalOptimizationController(BasicProsumerController):
         model.chp_deviation_negative = pyo.Constraint(expr=(model.chp_deviation >= previous_chp_state - chp_output))
 
         battery_discharge = sum(model.battery[index].p_discharge for index in model.battery_index)
-        battery_charge = sum(model.battery[index].p_charge for index in model.battery_index)
 
-        # When active, battery is only charged with electricity from the grid
-        # model.charge_from_grid_only = pyo.Constraint(
-        #     expr=model.p_grid_import_kw >= battery_charge
-        # )
-
-        # penalty sum = p_el_out _kw|(t-1) + battery disch + battery charge
+        # Penalize CHP state changes and battery discharging, with weights
+        # depending on the previous CHP state and the size of the request.
         if previous_chp_state_on and request_is_large:
-            preference_cost = (100 * model.chp_deviation + 1 * battery_discharge)# + (100) * battery_charge)
+            preference_cost = (100 * model.chp_deviation + 1 * battery_discharge)
 
         elif previous_chp_state_on:
-            preference_cost = (0.1 * model.chp_deviation + 100 * battery_discharge)# + 0.1 * battery_charge)
+            preference_cost = (0.1 * model.chp_deviation + 100 * battery_discharge)
 
-        elif request_is_large:# or request_is_sustained:
-            preference_cost = (1 * chp_startup + 1 * model.chp_deviation + 10 * battery_discharge)# + (1) * battery_charge)
+        elif request_is_large:
+            preference_cost = (1 * chp_startup + 1 * model.chp_deviation + 10 * battery_discharge)
 
         else:
-            preference_cost = (10000.0 * chp_startup + 1 * model.chp_deviation + 10 * battery_discharge)# + 0.1 * battery_charge)
-
-
-        # Energiekosten-Term
-        # Gaskosten BHKW: Gasverbrauch = p_el / eta_el  →  Kosten = gas_price / eta_el * p_el
-        # chp_gas_cost = sum(
-        #     (gas_price_eur_per_mwh / 0.36) * model.chp[i].p_el  # eta_chp hardcoded 0.36
-        #     for i in model.chp_index
-        # )
-        # grid_import_cost = electricity_price_eur_per_mwh * model.p_grid_import_kw
-        #
-        # weight_energy_cost = 5
-        # if below_limit:
-        #     battery_charge_credit = electricity_price_eur_per_mwh * battery_charge
-        #     energy_cost = weight_energy_cost * (grid_import_cost + chp_gas_cost - battery_charge_credit)
-        #     preference_cost = preference_cost - 2 * battery_charge
-        # else:
-        #     energy_cost = weight_energy_cost * (grid_import_cost + chp_gas_cost)
+            preference_cost = (10000.0 * chp_startup + 1 * model.chp_deviation + 10 * battery_discharge)
 
 
         # Objective function
         model.objective = pyo.Objective(expr=( self.weight_target * model.target_error
                                               + self.weight_contract * model.contract_violation
                                               + preference_cost
-                                              # + energy_cost
                                               ), sense=pyo.minimize)
         # Solve
         solver = pyo.SolverFactory(self.solver_name)
@@ -1614,8 +1615,8 @@ class ElectricalOptimizationController(BasicProsumerController):
             p_grid_dispatch_kw = float(pyo.value(model.p_grid_kw))
             contract_violation_kw = float(pyo.value(model.contract_violation))
             battery_soc = float(np.mean([float(pyo.value(model.battery[index].soc)) for index in model.battery_index]))
-            # --- Ladeaufteilung (Heuristik) ---
-            # CHP-Überschuss = CHP-Erzeugung minus Nettolast (ohne Batterie)
+            # Charge split heuristic
+            # CHP surplus = CHP generation minus net load (without battery)
             chp_surplus_kw = max(0.0, p_el_chp_kw - p_grid_baseline_kw)
             p_charge_from_chp_kw = min(chp_surplus_kw, p_battery_charge_kw)
             p_charge_from_grid_kw = p_battery_charge_kw - p_charge_from_chp_kw
@@ -1625,12 +1626,9 @@ class ElectricalOptimizationController(BasicProsumerController):
                 "equal"
             )
 
-            # --- Stromkosten [EUR/h] ---
-            # Netzstrom gesamt
+            # Electricity costs [EUR/h]
             cost_grid_total_eur_per_h = max(0.0, p_grid_dispatch_kw) * electricity_price_eur_per_mwh / 1000
-            # Netzstrom für Batterieladung
             cost_charge_from_grid_eur_per_h = electricity_price_eur_per_mwh / 1000
-            # CHP-Strom für Batterieladung (Gaskosten-Anteil)
             cost_charge_from_chp_eur_per_h = (gas_price_eur_per_mwh / 0.36) / 1000
 
 
@@ -1672,12 +1670,10 @@ class ElectricalOptimizationController(BasicProsumerController):
             "dispatch_p_battery_discharge_kw": p_battery_discharge_kw,
             "dispatch_battery_soc": battery_soc,
             "dispatch_p_el_chp_kw": p_el_chp_kw,
-            # Ladeaufteilung
             "dispatch_p_battery_charge_from_grid_kw": p_charge_from_grid_kw,
             "dispatch_p_battery_charge_from_chp_kw": p_charge_from_chp_kw,
             "dominant_charge_source": dominant_charge_source,
 
-            # Stromkosten [EUR/h]
             "cost_grid_total_eur_per_h": cost_grid_total_eur_per_h,
             "cost_charge_from_grid_eur_per_h": cost_charge_from_grid_eur_per_h,
             "cost_charge_from_chp_eur_per_h": cost_charge_from_chp_eur_per_h,
@@ -1717,18 +1713,9 @@ class ElectricalOptimizationController(BasicProsumerController):
                 p_contract_kw=p_contract_kw,
                 p_flex_kw=p_flex_kw,
                 p_grid_target_kw=p_grid_target_kw,
-                electricity_price_eur_per_mwh=electricity_price,  # neu
-                gas_price_eur_per_mwh=gas_price,  # neu
+                electricity_price_eur_per_mwh=electricity_price,
+                gas_price_eur_per_mwh=gas_price,
             )
-
-        # p_battery_kw, p_el_chp_kw, optimized_results, next_active_request_steps = self.model_optimization(
-        #     prosumer=prosumer,
-        #     p_el_demand_kw=p_el_demand_kw,
-        #     p_pv_in_kw=p_pv_in_kw,
-        #     p_contract_kw=p_contract_kw,
-        #     p_flex_kw=p_flex_kw,
-        #     p_grid_target_kw=p_grid_target_kw
-        # )
 
         self.last_result = optimized_results
 
@@ -1744,11 +1731,11 @@ class ElectricalOptimizationController(BasicProsumerController):
     def time_step(self, prosumer, time):
         """
         Initialize the controller state for a new timestep.
+
+        On a rerun, the request counter is restored from the backup so
+        that repeated convergence iterations do not accumulate it.
         """
         super().time_step(prosumer, time)
-
-        self.time = time
-        self.applied = False
 
         if prosumer.rerun:
             self.active_request_steps = self.active_request_steps_backup
