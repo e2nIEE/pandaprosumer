@@ -308,6 +308,17 @@ class ElectricBoilerController(MinOnOffTimeMixin, BasicProsumerController):
                     # Recalculate electric power to maintain consistency with new thermal power
                     p_kw = q_kw / (efficiency_percent / 100)
 
+                    # A boiler that may not stop keeps its minimum power at the capped outlet: raise the
+                    # delivered flow (as the gas boiler does) instead of falling below min_p_kw
+                    min_p_kw = self._get_element_param(prosumer, 'min_p_kw')
+                    if (not np.isnan(min_p_kw) and allow_stop == False
+                            and p_kw > 1e-3 and p_kw < min_p_kw - 1e-3):
+                        p_kw = min_p_kw
+                        q_kw = p_kw * (efficiency_percent / 100)
+                        mdot_delivered_kg_per_s = q_kw / (cp_mean_kj_per_kgk(t_in_c, t_out_c) * (t_out_c - t_in_c))
+                        if len(result_mdot_tab_kg_per_s) > 0:
+                            result_mdot_tab_kg_per_s = (np.array(result_mdot_tab_kg_per_s)
+                                                        * (mdot_delivered_kg_per_s / mdot_used_kg_per_s))
             elif -tol < mdot_used_kg_per_s < tol and q_kw > tol:
                 mdot_delivered_kg_per_s = q_kw / (cp_mean_kj_per_kgk(t_in_c, t_out_c) * (t_out_c - t_in_c))
                 # update result_mdot_tab_kg_per_s with the new mass flow, distribute evenly if several responders
