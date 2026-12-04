@@ -7,6 +7,7 @@ import numpy as np
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
 from pandaprosumer.constants import TEMPERATURE_CONVERGENCE_THRESHOLD_C
 from pandaprosumer.controller.base import BasicProsumerController
+from pandaprosumer.library.fluid_mixing import mix_temperature_c
 
 
 class PandapipesConnectorController(BasicProsumerController):
@@ -109,9 +110,13 @@ class PandapipesConnectorController(BasicProsumerController):
                 else:
                     # If the inlet mass flow is higher than the one required,
                     # model a bypass on the inlet side where the extra mass flow doesn't exchange heat.
-                    # Recalculate the output temperature (the received mass flow is > 0 in this branch)
+                    # The return is the mix of the bypass (at the feed) and the responders' return, by an
+                    # enthalpy balance from the feed: the network books the heat the responders take
+                    # (the received mass flow is > 0 in this branch)
                     mdot_bypass_kg_per_s = self._mdot_received_kg_per_s - mdot_delivered_kg_per_s
-                    t_return_out_c = (mdot_bypass_kg_per_s * self._t_received_in_c + mdot_delivered_kg_per_s * t_in_required_c) / self._mdot_received_kg_per_s
+                    t_return_out_c = mix_temperature_c(prosumer.fluid, [mdot_bypass_kg_per_s, mdot_delivered_kg_per_s],
+                                                       [self._t_received_in_c, t_in_required_c],
+                                                       t_ref_c=self._t_received_in_c)
 
             result_mdot_tab_kg_per_s = self._merit_order_mass_flow(prosumer,
                                                                    mdot_delivered_kg_per_s,

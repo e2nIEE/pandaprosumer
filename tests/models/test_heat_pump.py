@@ -457,7 +457,9 @@ class TestHeatPump:
         hp_controller.time_step(prosumer, "2020-01-01 00:00:00")
         hp_controller.control_step(prosumer)
 
-        expected = [418.3354, 142.14993062, 276.18546938, 2.94291667, 2., 30., 80., 4.89167745, 20., 6.5332163]
+        # The evaporator outlet is the enthalpy mix of the drawn flow (5 degC) and the bypass (20 degC):
+        # 6.5305 degC, not the mass-weighted 6.5332 degC (see test_heat_pump_evaporator_balance.py)
+        expected = [418.3354, 142.14993062, 276.18546938, 2.94291667, 2., 30., 80., 4.89167745, 20., 6.53048743]
         assert hp_controller.step_results == pytest.approx(np.array([expected]))
         assert hp_controller.result_mass_flow_with_temp == [{FluidMixMapping.TEMPERATURE_KEY: 80.,
                                                              FluidMixMapping.MASS_FLOW_KEY: 2.}]

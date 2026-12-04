@@ -7,6 +7,7 @@ import numpy as np
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
 from pandaprosumer.constants import CELSIUS_TO_K, MAX_RERUN
 from pandaprosumer.controller.base import BasicProsumerController
+from pandaprosumer.library.fluid_mixing import as_heat_capacity_function, heated_temperature_c, mean_heat_capacity_kj_per_kgk
 from pandaprosumer.controller.return_temperature import ReturnTemperatureSolver
 from pandaprosumer.controller.min_on_off_time import MinOnOffTimeMixin
 
@@ -17,11 +18,13 @@ TEMPERATURE_NOISE_K = 1e-9
 def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_kgk, heating_value_kj_per_kg, 
                                efficiency_percent, max_q_kw, min_q_kw, q_previous_kw, delta_t_previous_c,
                                max_ramp_up_kw_per_s, max_ramp_down_kw_per_s, time_step_s, allow_stop, max_t_out_c=None):
+        # cp_fluid_kj_per_kgk: a constant, or cp(t_in_c, t_out_c) re-evaluated each time the outlet changes
+        _cp = as_heat_capacity_function(cp_fluid_kj_per_kgk)
         # FixMe: q_fluid_kw reaches zero only if the max_ramp_down allows it
         # Fast turn on / turn off is prevented by min_on_time_s / min_off_time_s (MinOnOffTimeMixin)
         
         # Calculate the demand heating power
-        q_fluid_kw = mdot_kg_per_s * cp_fluid_kj_per_kgk * (t_out_c - t_in_c)
+        q_fluid_kw = mdot_kg_per_s * _cp(t_in_c, t_out_c) * (t_out_c - t_in_c)
         
         # Handle case where input temperature exceeds maximum output temperature
         if max_t_out_c is not None and t_in_c > max_t_out_c + 1e-3:
@@ -34,7 +37,7 @@ def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_k
             t_out_c = max_t_out_c
             # Keep power constant and recalculate mass flow
             if t_out_c - t_in_c > 1e-3:
-                mdot_kg_per_s = q_fluid_kw / (cp_fluid_kj_per_kgk * (t_out_c - t_in_c))
+                mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
             else:
                 # If temperature difference is too small, set mass flow to zero
                 mdot_kg_per_s = 0
@@ -48,7 +51,7 @@ def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_k
                 mdot_fuel_kg_per_s = q_fluid_kw / (efficiency_percent / 100) / heating_value_kj_per_kg
                 # Recalculate mass flow to achieve min power at constrained temperature
                 if t_out_c - t_in_c > 1e-3:
-                    mdot_kg_per_s = q_fluid_kw / (cp_fluid_kj_per_kgk * (t_out_c - t_in_c))
+                    mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
 
         # Apply ramp up/down constraints
         if not np.isnan(q_previous_kw):  # Constraint not applicable for the first timestep
@@ -57,21 +60,21 @@ def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_k
                 # Limit ramp up speed
                 q_fluid_kw = q_previous_kw + max_ramp_up_kw_per_s * time_step_s
                 # Recalculate the affected outputs
-                mdot_kg_per_s = q_fluid_kw / (cp_fluid_kj_per_kgk * (t_out_c - t_in_c))
+                mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
             if max_ramp_down_kw_per_s is not None and delta_q < -1 * max_ramp_down_kw_per_s * time_step_s:
                 # Limit ramp down speed
                 q_fluid_kw = q_previous_kw - max_ramp_down_kw_per_s * time_step_s
                 # Recalculate the affected outputs
                 # Recalculate the fluid mass flow is the temperature difference is > 0
                 if t_out_c - t_in_c > 1e-3:
-                    mdot_kg_per_s = q_fluid_kw / (cp_fluid_kj_per_kgk * (t_out_c - t_in_c))
+                    mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
                 elif mdot_kg_per_s > 1e-3:
                     # If not, recalculate the output temperature instead
-                    t_out_c = t_in_c + q_fluid_kw / (mdot_kg_per_s * cp_fluid_kj_per_kgk)
+                    t_out_c = heated_temperature_c(cp_fluid_kj_per_kgk, t_in_c, q_fluid_kw, mdot_kg_per_s)
                 elif not np.isnan(delta_t_previous_c):
                     # If the mass flow is also null, recalculate it considering the same temperature difference as the previous timestep
                     t_out_c = t_in_c + delta_t_previous_c
-                    mdot_kg_per_s = q_fluid_kw / (cp_fluid_kj_per_kgk * (t_out_c - t_in_c))
+                    mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
                 else:
                     mdot_kg_per_s = 0
                     q_fluid_kw = 0
@@ -86,8 +89,8 @@ def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_k
             q_fluid_kw = max_q_kw
             mdot_fuel_kg_per_s = q_fluid_kw / (efficiency_percent / 100) / heating_value_kj_per_kg
             # FixMe: Should update the output temperature or the mass flow rate ?
-            # t_out_c = t_in_c + q_fluid_kw / (mdot_kg_per_s * cp_fluid_kj_per_kgk)
-            mdot_kg_per_s = q_fluid_kw / (cp_fluid_kj_per_kgk * (t_out_c - t_in_c))
+            # t_out_c = heated_temperature_c(cp_fluid_kj_per_kgk, t_in_c, q_fluid_kw, mdot_kg_per_s)
+            mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
         
         # Apply maximum temperature constraint after all other calculations by keeping power constant
         if max_t_out_c is not None and t_in_c > max_t_out_c + 1e-3:
@@ -101,7 +104,7 @@ def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_k
             t_out_c = max_t_out_c
             # Keep power constant and recalculate mass flow
             if t_out_c - t_in_c > 1e-3:
-                mdot_kg_per_s = q_fluid_kw / (cp_fluid_kj_per_kgk * (t_out_c - t_in_c))
+                mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
             else:
                 # If temperature difference is too small, set mass flow to zero
                 mdot_kg_per_s = 0
@@ -116,7 +119,7 @@ def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_k
                 mdot_fuel_kg_per_s = q_fluid_kw / (efficiency_percent / 100) / heating_value_kj_per_kg
                 # Recalculate mass flow to achieve min power at constrained temperature
                 if t_out_c - t_in_c > 1e-3:
-                    mdot_kg_per_s = q_fluid_kw / (cp_fluid_kj_per_kgk * (t_out_c - t_in_c))
+                    mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
 
         if min_q_kw is not None:
             if 1e-3 < q_fluid_kw < min_q_kw - 1e-3:
@@ -125,23 +128,23 @@ def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_k
                 mdot_fuel_kg_per_s = q_fluid_kw / (efficiency_percent / 100) / heating_value_kj_per_kg
                 # Recalculate the fluid mass flow is the temperature difference is > 0
                 if t_out_c - t_in_c > 1e-3:
-                    mdot_kg_per_s = q_fluid_kw / (cp_fluid_kj_per_kgk * (t_out_c - t_in_c))
+                    mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
                 else:
                     # If not, recalculate the output temperature instead
-                    t_out_c = t_in_c + q_fluid_kw / (mdot_kg_per_s * cp_fluid_kj_per_kgk)
+                    t_out_c = heated_temperature_c(cp_fluid_kj_per_kgk, t_in_c, q_fluid_kw, mdot_kg_per_s)
             elif q_fluid_kw < 1e-3 and allow_stop == False and not np.isnan(q_previous_kw) and q_previous_kw > 1e-3:
                 q_fluid_kw = min_q_kw
                 mdot_fuel_kg_per_s = q_fluid_kw / (efficiency_percent / 100) / heating_value_kj_per_kg
                 # Recalculate the fluid mass flow is the temperature difference is > 0
                 if t_out_c - t_in_c > 1e-3:
-                    mdot_kg_per_s = q_fluid_kw / (cp_fluid_kj_per_kgk * (t_out_c - t_in_c))
+                    mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
                 elif mdot_kg_per_s != 0:
                     # If not, recalculate the output temperature instead
-                    t_out_c = t_in_c + q_fluid_kw / (mdot_kg_per_s * cp_fluid_kj_per_kgk)
+                    t_out_c = heated_temperature_c(cp_fluid_kj_per_kgk, t_in_c, q_fluid_kw, mdot_kg_per_s)
                 else:
                     q_fluid_kw = min_q_kw
                     t_out_c = t_out_c + delta_t_previous_c
-                    mdot_kg_per_s = q_fluid_kw / (cp_fluid_kj_per_kgk * (t_out_c - t_in_c))
+                    mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
         return q_fluid_kw, mdot_kg_per_s, t_in_c, t_out_c, mdot_fuel_kg_per_s
 
 
@@ -186,7 +189,6 @@ class GasBoilerController(MinOnOffTimeMixin, BasicProsumerController):
         :param allow_stop: Whether the boiler may stop at this time step (default: the element parameter)
 
         """
-        cp_fluid_kj_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_out_c + t_in_c) / 2) / 1000
         max_q_kw = self._get_element_param(prosumer, 'max_q_kw')
         if np.isnan(max_q_kw):
             max_q_kw = None
@@ -215,7 +217,7 @@ class GasBoilerController(MinOnOffTimeMixin, BasicProsumerController):
         q_fluid_kw, mdot_kg_per_s, t_in_c, t_out_c, mdot_fuel_kg_per_s = _calculate_gas_boiler_temp(mdot_kg_per_s, 
                                                                                                     t_out_c, 
                                                                                                     t_in_c,
-                                                                                                    cp_fluid_kj_per_kgk,
+                                                                                                    mean_heat_capacity_kj_per_kgk(self.fluid),
                                                                                                     heating_value_kj_per_kg,
                                                                                                     efficiency_percent, 
                                                                                                     max_q_kw,
@@ -312,19 +314,17 @@ class GasBoilerController(MinOnOffTimeMixin, BasicProsumerController):
         mdot_used_kg_per_s = np.sum(result_mdot_tab_kg_per_s)
         tol = 1e-9
         if abs(mdot_delivered_kg_per_s - mdot_used_kg_per_s) > tol:
-            cp_fluid_kj_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_out_c + t_in_c) / 2) / 1000
+            cp_mean_kj_per_kgk = mean_heat_capacity_kj_per_kgk(self.fluid)
             if mdot_used_kg_per_s > tol:
-                # cp re-evaluated at the new mean temperature, so the stream carries exactly q_kw
-                for _ in range(5):
-                    t_out_c = t_in_c + q_kw / (cp_fluid_kj_per_kgk * mdot_used_kg_per_s)
-                    cp_fluid_kj_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_out_c + t_in_c) / 2) / 1000
+                # cp at the new mean temperature, so the stream carries exactly q_kw
+                t_out_c = heated_temperature_c(cp_mean_kj_per_kgk, t_in_c, q_kw, mdot_used_kg_per_s)
                 mdot_delivered_kg_per_s = mdot_used_kg_per_s
                 # Reapply max_t_out_c constraint after mass/energy balance adjustment
                 max_t_out_c = self._get_element_param(prosumer, 'max_t_out_c')
                 if not np.isnan(max_t_out_c) and t_out_c > max_t_out_c:
                     t_out_c = max_t_out_c
                     # Recalculate power to maintain consistency
-                    q_kw = mdot_delivered_kg_per_s * cp_fluid_kj_per_kgk * (t_out_c - t_in_c)
+                    q_kw = mdot_delivered_kg_per_s * cp_mean_kj_per_kgk(t_in_c, t_out_c) * (t_out_c - t_in_c)
                     # Recalculate fuel mass flow to maintain consistency with new power
                     efficiency_percent = self._get_element_param(prosumer, 'efficiency_percent')
                     heating_value_kj_per_kg = self._get_element_param(prosumer, 'heating_value_kj_per_kg')
@@ -337,14 +337,14 @@ class GasBoilerController(MinOnOffTimeMixin, BasicProsumerController):
                     if (not np.isnan(min_q_kw) and allow_stop == False and 
                         q_kw > 1e-3 and q_kw < min_q_kw - 1e-3):
                         # Increase mass flow to achieve min_q_kw at constrained temperature
-                        mdot_delivered_kg_per_s = min_q_kw / (cp_fluid_kj_per_kgk * (t_out_c - t_in_c))
+                        mdot_delivered_kg_per_s = min_q_kw / (cp_mean_kj_per_kgk(t_in_c, t_out_c) * (t_out_c - t_in_c))
                         q_kw = min_q_kw
                         mdot_gas_kg_per_s = q_kw / (efficiency_percent / 100) / heating_value_kj_per_kg
                         # Update the result mass flows to reflect the increased delivery
                         if len(result_mdot_tab_kg_per_s) > 0:
                             result_mdot_tab_kg_per_s = np.array(result_mdot_tab_kg_per_s) * (mdot_delivered_kg_per_s / mdot_used_kg_per_s)
             elif -tol < mdot_used_kg_per_s < tol and q_kw > tol:
-                mdot_delivered_kg_per_s = q_kw / (cp_fluid_kj_per_kgk * (t_out_c - t_in_c))
+                mdot_delivered_kg_per_s = q_kw / (cp_mean_kj_per_kgk(t_in_c, t_out_c) * (t_out_c - t_in_c))
                 # update result_mdot_tab_kg_per_s with the new mass flow, distribute evenly if several responders
                 if len(result_mdot_tab_kg_per_s) > 0:
                     result_mdot_tab_kg_per_s = np.array(result_mdot_tab_kg_per_s) + (mdot_delivered_kg_per_s - mdot_used_kg_per_s) / len(result_mdot_tab_kg_per_s)

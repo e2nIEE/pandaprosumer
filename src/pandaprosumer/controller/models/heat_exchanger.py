@@ -10,6 +10,7 @@ from pandaprosumer.controller.base import BasicProsumerController
 from pandaprosumer.controller.return_temperature import ReturnTemperatureSolver
 from pandaprosumer.constants import CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C, MAX_RERUN, HeatExchangerControl
 from pandaprosumer.mapping import FluidMixMapping
+from pandaprosumer.library.fluid_mixing import mix_temperature_c
 from pandaprosumer.library.heat_exchanger_utils import compute_temp
 
 #: Lowest secondary return the exchanger guesses when its feed is too cold for the requested outlet [°C]
@@ -496,10 +497,13 @@ class HeatExchangerController(BasicProsumerController):
                     elif mdot_1_kg_per_s < self._mdot_1_provided_kg_per_s:
                         # If the primary mass flow is lower than the one required by the Heat Exchanger,
                         # model a bypass on the primary side where the extra mass flow doesn't exchange heat.
-                        # Recalculate the primary output temperature
+                        # The primary outlet is the mix of the bypass (at the inlet) and the drawn flow, by an
+                        # enthalpy balance from the inlet: the heat booked from it is the heat exchanged (a
+                        # mass-weighted temperature booked 0.23 % more, the heat capacity at the mean of the
+                        # inlet and the mix being higher than at the mean across the exchanger)
                         mdot_bypass_kg_per_s = self._mdot_1_provided_kg_per_s - mdot_1_kg_per_s
-                        t_bypass_c = t_1_in_c
-                        t_1_out_c = (t_bypass_c * mdot_bypass_kg_per_s + t_1_out_c * mdot_1_kg_per_s) / self._mdot_1_provided_kg_per_s
+                        t_1_out_c = mix_temperature_c(self.primary_fluid, [mdot_bypass_kg_per_s, mdot_1_kg_per_s],
+                                                      [t_1_in_c, t_1_out_c], t_ref_c=t_1_in_c)
                         mdot_1_kg_per_s = self._mdot_1_provided_kg_per_s
 
                 # The secondary flow (what the primary provided can heat, or the forward calculation's cap) is
