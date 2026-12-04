@@ -44,3 +44,13 @@ def test_boiler_capped_outlet_books_the_heat_its_flow_carries(boiler):
     assert t_out_c == pytest.approx(60.)
     assert q_kw > 0
     assert q_kw == pytest.approx(_carried_kw(fluid, mdot_kg_per_s, t_in_c, t_out_c), rel=1e-9)
+
+
+@pytest.mark.parametrize("boiler", [GAS_MIN, ELECTRIC_MIN], ids=["gas_min", "el_min"])
+def test_boiler_held_at_its_minimum_keeps_it_when_its_outlet_is_capped(boiler):
+    """A boiler that may not stop delivers its minimum power even when the responders ask less than it carries
+    at the capped outlet: it raises its flow (the gas boiler did; the electric one fell to 251 kW of 400)."""
+    fluid, q_kw, mdot_kg_per_s, t_in_c, t_out_c = _run(*boiler, 95., 20., 1.5)
+    assert t_out_c == pytest.approx(60.)
+    assert q_kw == pytest.approx(400.)
+    assert mdot_kg_per_s > 1.5
