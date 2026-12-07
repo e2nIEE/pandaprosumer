@@ -1,6 +1,7 @@
 import numpy as np
 
 from .base import BaseMapping
+from .conversion import identity
 
 
 _CONTRIBUTIONS_ATTR = "_generic_mapping_contribs"
@@ -76,7 +77,9 @@ class GenericMapping(BaseMapping):
         :param order: The order of mapping application
         :param application_operation: The operation to apply ("add" or "subtract" - default: "add")
         :param no_chain: Boolean (default: True)
-        :param conversion_function: function to apply to the mapping results (default if None: identity function)
+        :param conversion_function: function to apply to the mapping results (default if None: identity function).
+            A lambda works for a run but cannot be saved with `pandaprosumer.to_json`: use a module-level
+            function or `pandaprosumer.mapping.ScaleConversion` for a mapping that must be saved
         :param index: The index of the mapping
         """
         super().__init__(container, initiator_id, initiator_column, responder_id, responder_column, order, no_chain, index)
@@ -85,7 +88,7 @@ class GenericMapping(BaseMapping):
         self.initiator = initiator_id
         self.responder = responder_id
         if conversion_function is None:
-            self.conversion_function = lambda x : x
+            self.conversion_function = identity
         else:
             self.conversion_function = conversion_function
 

@@ -1,10 +1,13 @@
 [upcoming release]
 ------------------------------
+- [ADDED] `to_json` / `from_json` / `from_json_string`: save and load an energy system (nets, prosumers, controllers, mappings, time series data) or a single prosumer as JSON
+- [ADDED] `ScaleConversion`: a unit conversion for the `conversion_function` of a `GenericMapping` that can be saved (a lambda cannot)
 - [CHANGED] Support Python 3.10 to 3.14 (was 3.10 and 3.11 only)
 - [CHANGED] Require pandapower >= 3.3.3 and pandapipes >= 0.14.0 (tested up to pandapipes 0.16 and pandapower 3.5); numpy >= 2.2 and < 2.5, scipy >= 1.15, numba >= 0.61.2; CoolProp 8 supported
 - [CHANGED] The ``test`` extra requires pytest >= 9.0.3 (security fix); the ``all`` extra is the union of ``docs``, ``plotting`` and ``test``
 - [CHANGED] Element creation passes its entries to pandapower's ``_set_entries`` as a dictionary (pandapower 3 API)
 - [CHANGED] Prosumer controllers no longer forward extra keyword arguments to the pandapower ``Controller`` (pandapower >= 3.3 rejects them; older versions ignored them)
+- [CHANGED] energy system `run_timeseries`: `period_index` is optional with one period, and the run is transient by itself when a pandapipes net is set up for it (no `transient=True, dt=...` to pass)
 - [FIXED] Controllers are looked up in the controller table by identity instead of ``==``, which compared all their attributes recursively (slow, and a deprecation warning on Python >= 3.13)
 - [FIXED] Chiller with CoolProp 8: thermodynamic properties are evaluated at a single state point and returned as floats
 - [REMOVED] Unused dependencies: astral, converter, pyomo, savReaderWriter, seaborn, simbench; openpyxl moved to the ``test`` extra
