@@ -184,7 +184,7 @@ def containers_of(obj):
     return {id(obj): (obj, ContainerReference(PROSUMER))}
 
 
-def _serializable_objects(container):
+def serializable_objects(container):
     """The `JSONSerializableClass` objects a container holds, as entries or in the cells of its tables."""
     for value in container.values():
         if isinstance(value, JSONSerializableClass):
@@ -313,7 +313,7 @@ def detached(obj):
     tables = []
     try:
         for container, _ in references.values():
-            for serializable in _serializable_objects(container):
+            for serializable in serializable_objects(container):
                 rewriter.rewrite_object(serializable)
             tables.append((container, _swap_table_cells(
                 container, lambda cell: isinstance(cell, pd.Timestamp), TimestampState)))
@@ -331,6 +331,6 @@ def attach(obj):
     rewriter = _Rewriter(_attach_value(by_reference))
     for container, _ in references.values():
         _swap_table_cells(container, lambda cell: isinstance(cell, TimestampState), TimestampState.restore)
-        for serializable in _serializable_objects(container):
+        for serializable in serializable_objects(container):
             rewriter.rewrite_object(serializable)
     return obj
