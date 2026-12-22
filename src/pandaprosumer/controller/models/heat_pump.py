@@ -73,8 +73,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         # Whether the ShadowedInputWarning was already emitted (once per controller, not once per step)
         self._warned_shadowed_t_evap_in = False
 
-        self._check_min_on_time(prosumer, 'min_p_comp_kw', "Heat Pump")
-        self._reset_on_off_state()
+        self._check_min_on_time(prosumer, 'min_p_comp_kw')
 
     @property
     def _t_evap_in_c(self):
@@ -453,9 +452,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
             if not delta_t_cond_previous_c > 1e-3:
                 return result
             t_cond_out_c = t_cond_in_c + delta_t_cond_previous_c
-        # With a negligible condenser mass flow, the required compressor power is below min_p_comp_kw while the
-        # heat pump was running: _calculate_heat_pump holds it at min_p_comp_kw. If the temperatures make it
-        # impossible to run (no lift between the evaporator and the condenser), the heat pump stops anyway
+        # A negligible flow lets _calculate_heat_pump hold the compressor at min_p_comp_kw
         return self._calculate_heat_pump(prosumer, 1e-6, t_cond_out_c, t_cond_in_c, t_evap_in_c, pinch_c)
 
     def _calculate_heat_pump_reverse(self, prosumer, mdot_evap_kg_per_s, t_evap_in_c, t_evap_out_c, t_cond_in_c, t_cond_out_c):

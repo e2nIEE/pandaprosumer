@@ -155,26 +155,16 @@ class ElectricBoilerController(MinOnOffTimeMixin, BasicProsumerController):
         super().__init__(prosumer, electric_boiler_object, order=order, level=level, in_service=in_service,
                          index=index, name=name, **kwargs)
         self.fluid = prosumer.fluid
-        self._check_min_on_time(prosumer, 'min_p_kw', "Electric Boiler")
-        self._reset_on_off_state()
+        self._check_min_on_time(prosumer, 'min_p_kw')
 
-    def _get_allow_stop(self, prosumer):
-        """
-        The allow_stop element parameter, True if it is not set
-        """
-        allow_stop = self._get_element_param(prosumer, 'allow_stop')
-        if allow_stop is None or np.isnan(allow_stop):
-            allow_stop = True
-        return allow_stop
-
-    def _calculate_electric_boiler(self, prosumer, mdot_kg_per_s, t_out_c, t_in_c, allow_stop=None):
+    def _calculate_electric_boiler(self, prosumer, mdot_kg_per_s, t_out_c, t_in_c, allow_stop):
         """
         Main method for Electric Boiler physical calculation during one time step
 
         :param mdot_kg_per_s: Mass flow rate in kg/s
         :param t_out_c: Output provided temperature to the feed pipe in °C
         :param t_in_c: Input temperature from return pipe in °C
-        :param allow_stop: Whether the boiler may stop at this time step (default: the element parameter)
+        :param allow_stop: Whether the boiler may stop at this time step
 
         """
         cp_fluid_kj_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_out_c + t_in_c) / 2) / 1000
@@ -191,8 +181,6 @@ class ElectricBoilerController(MinOnOffTimeMixin, BasicProsumerController):
         max_ramp_down_kw_per_s = self._get_element_param(prosumer, 'max_ramp_down_kw_per_s')
         if np.isnan(max_ramp_down_kw_per_s):
             max_ramp_down_kw_per_s = None
-        if allow_stop is None:
-            allow_stop = self._get_allow_stop(prosumer)
 
         max_t_out_c = self._get_element_param(prosumer, 'max_t_out_c')
         if np.isnan(max_t_out_c):

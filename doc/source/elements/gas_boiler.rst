@@ -116,10 +116,8 @@ For a gas boiler, the maximum power is defined as the maximum thermal power outp
 Minimum Running and Stop Times
 ==============================
 
-Some boilers (e.g. biomass boilers) must not be cycled: once started they must run for a minimum
-time, and once stopped they must stay off for a minimum time. ``min_on_time_s`` and ``min_off_time_s``
-model these constraints. The boiler is running at a time step if it delivers heat
-(:math:`Q > 0`) and stopped otherwise.
+``min_on_time_s`` and ``min_off_time_s`` prevent the boiler (e.g. a biomass boiler) from cycling. The boiler is
+running at a time step if it delivers heat (:math:`Q > 0`) and stopped otherwise.
 
 - **Minimum running time**: if the boiler started at time step :math:`t_\text{start}`, it cannot stop at
   a time step :math:`t` such that :math:`t - t_\text{start} < \text{min\_on\_time\_s}`. When the demand
