@@ -7,7 +7,8 @@ import numpy as np
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
 from pandaprosumer.constants import CELSIUS_TO_K, MAX_RERUN
 from pandaprosumer.controller.base import BasicProsumerController, clamp_temperature_noise
-from pandaprosumer.library.fluid_mixing import as_heat_capacity_function, heated_temperature_c, mean_heat_capacity_kj_per_kgk
+from pandaprosumer.library.fluid_mixing import (as_heat_capacity_function, heated_temperature_c,
+                                                mass_flow_for_heat_kg_per_s, mean_heat_capacity_kj_per_kgk)
 from pandaprosumer.controller.return_temperature import ReturnTemperatureSolver
 from pandaprosumer.controller.min_on_off_time import MinOnOffTimeMixin
 from pandaprosumer.controller.power_cap import _capped, _setpoint
@@ -54,7 +55,7 @@ def _calculate_electric_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_
         t_out_c = max_t_out_c
         # Keep power constant and recalculate mass flow
         if t_out_c - t_in_c > 1e-3:
-            mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
+            mdot_kg_per_s = mass_flow_for_heat_kg_per_s(_cp, t_in_c, t_out_c, q_fluid_kw)
         else:
             # If temperature difference is too small, set mass flow to zero
             mdot_kg_per_s = 0
@@ -69,13 +70,13 @@ def _calculate_electric_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_
             p_el_consumed_kw = p_el_consumed_previous_kw + max_ramp_up_kw_per_s * time_step_s
             # Recalculate the affected outputs
             q_fluid_kw = p_el_consumed_kw * (efficiency_percent / 100)
-            mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
+            mdot_kg_per_s = mass_flow_for_heat_kg_per_s(_cp, t_in_c, t_out_c, q_fluid_kw)
         if max_ramp_down_kw_per_s is not None and delta_p < -1 * max_ramp_down_kw_per_s * time_step_s:
             # Limit ramp down speed
             p_el_consumed_kw = p_el_consumed_previous_kw - max_ramp_down_kw_per_s * time_step_s
             # Recalculate the affected outputs
             q_fluid_kw = p_el_consumed_kw * (efficiency_percent / 100)
-            mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
+            mdot_kg_per_s = mass_flow_for_heat_kg_per_s(_cp, t_in_c, t_out_c, q_fluid_kw)
 
     # Apply minimum power constraint
     if min_p_kw is not None:
@@ -86,7 +87,7 @@ def _calculate_electric_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_
             # Always recalculate the fluid mass flow to maintain the requested temperature
             # This ensures we deliver the minimum power at the requested temperature
             if t_out_c - t_in_c > 1e-3:
-                mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
+                mdot_kg_per_s = mass_flow_for_heat_kg_per_s(_cp, t_in_c, t_out_c, q_fluid_kw)
             else:
                 # No usable lift: the minimum power must leave in the water, at a higher outlet temperature
                 mdot_kg_per_s, t_out_c, q_fluid_kw, p_el_consumed_kw = _carry_heat(
@@ -97,7 +98,7 @@ def _calculate_electric_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_
             q_fluid_kw = p_el_consumed_kw * (efficiency_percent / 100)
             # Always recalculate the fluid mass flow to maintain the requested temperature
             if t_out_c - t_in_c > 1e-3:
-                mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
+                mdot_kg_per_s = mass_flow_for_heat_kg_per_s(_cp, t_in_c, t_out_c, q_fluid_kw)
             else:
                 mdot_kg_per_s, t_out_c, q_fluid_kw, p_el_consumed_kw = _carry_heat(
                     q_fluid_kw, p_el_consumed_kw, mdot_kg_per_s, t_in_c, cp_fluid_kj_per_kgk, delta_t_previous_c)
@@ -109,7 +110,7 @@ def _calculate_electric_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_
         q_fluid_kw = p_el_consumed_kw * (efficiency_percent / 100)
         # FixMe: Should update the output temperature or the mass flow rate ?
         # t_out_c = heated_temperature_c(cp_fluid_kj_per_kgk, t_in_c, q_fluid_kw, mdot_kg_per_s)
-        mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
+        mdot_kg_per_s = mass_flow_for_heat_kg_per_s(_cp, t_in_c, t_out_c, q_fluid_kw)
 
     # Apply maximum temperature constraint after all other calculations by keeping power constant
     if max_t_out_c is not None and t_in_c > max_t_out_c + 1e-3:
@@ -123,7 +124,7 @@ def _calculate_electric_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_
         t_out_c = max_t_out_c
         # Keep power constant and recalculate mass flow
         if t_out_c - t_in_c > 1e-3:
-            mdot_kg_per_s = q_fluid_kw / (_cp(t_in_c, t_out_c) * (t_out_c - t_in_c))
+            mdot_kg_per_s = mass_flow_for_heat_kg_per_s(_cp, t_in_c, t_out_c, q_fluid_kw)
         else:
             # If temperature difference is too small, set mass flow to zero
             mdot_kg_per_s = 0
@@ -271,18 +272,17 @@ class ElectricBoilerController(MinOnOffTimeMixin, BasicProsumerController):
         mdot_used_kg_per_s = np.sum(result_mdot_tab_kg_per_s)
         tol = 1e-9
         if abs(mdot_delivered_kg_per_s - mdot_used_kg_per_s) > tol:
-            cp_mean_kj_per_kgk = mean_heat_capacity_kj_per_kgk(self.fluid)
+            cp_fn = mean_heat_capacity_kj_per_kgk(self.fluid)
             efficiency_percent = self._get_element_param(prosumer, 'efficiency_percent')
             if mdot_used_kg_per_s > tol:
-                # cp at the new mean temperature, so the stream carries exactly q_kw
-                t_out_c = heated_temperature_c(cp_mean_kj_per_kgk, t_in_c, q_kw, mdot_used_kg_per_s)
+                t_out_c = heated_temperature_c(cp_fn, t_in_c, q_kw, mdot_used_kg_per_s)
                 mdot_delivered_kg_per_s = mdot_used_kg_per_s
                 # Reapply max_t_out_c constraint after mass/energy balance adjustment
                 max_t_out_c = self._get_element_param(prosumer, 'max_t_out_c')
                 if not np.isnan(max_t_out_c) and t_out_c > max_t_out_c:
                     t_out_c = max_t_out_c
                     # Recalculate power to maintain consistency
-                    q_kw = mdot_delivered_kg_per_s * cp_mean_kj_per_kgk(t_in_c, t_out_c) * (t_out_c - t_in_c)
+                    q_kw = mdot_delivered_kg_per_s * cp_fn(t_in_c, t_out_c) * (t_out_c - t_in_c)
                     # Recalculate electric power to maintain consistency with new thermal power
                     p_kw = q_kw / (efficiency_percent / 100)
 
@@ -293,12 +293,12 @@ class ElectricBoilerController(MinOnOffTimeMixin, BasicProsumerController):
                             and p_kw > 1e-3 and p_kw < min_p_kw - 1e-3):
                         p_kw = min_p_kw
                         q_kw = p_kw * (efficiency_percent / 100)
-                        mdot_delivered_kg_per_s = q_kw / (cp_mean_kj_per_kgk(t_in_c, t_out_c) * (t_out_c - t_in_c))
+                        mdot_delivered_kg_per_s = mass_flow_for_heat_kg_per_s(cp_fn, t_in_c, t_out_c, q_kw)
                         if len(result_mdot_tab_kg_per_s) > 0:
                             result_mdot_tab_kg_per_s = (np.array(result_mdot_tab_kg_per_s)
                                                         * (mdot_delivered_kg_per_s / mdot_used_kg_per_s))
             elif -tol < mdot_used_kg_per_s < tol and q_kw > tol:
-                mdot_delivered_kg_per_s = q_kw / (cp_mean_kj_per_kgk(t_in_c, t_out_c) * (t_out_c - t_in_c))
+                mdot_delivered_kg_per_s = mass_flow_for_heat_kg_per_s(cp_fn, t_in_c, t_out_c, q_kw)
                 # update result_mdot_tab_kg_per_s with the new mass flow, distribute evenly if several responders
                 if len(result_mdot_tab_kg_per_s) > 0:
                     result_mdot_tab_kg_per_s = np.array(result_mdot_tab_kg_per_s) + (mdot_delivered_kg_per_s - mdot_used_kg_per_s) / len(result_mdot_tab_kg_per_s)

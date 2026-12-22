@@ -3,12 +3,15 @@ Enthalpy balances of fluid streams, in the convention pandaprosumer books heat w
 of a fluid between two temperatures is its heat capacity at their mean times their difference.
 
 Mixing streams by a mass-weighted average of their temperatures ignores that the heat capacity depends on the
-temperature: the heat then booked from the mixed temperature is not the sum of the heats the streams carried
-(0.23 % for water mixed from 39 degC and 77 degC).
+temperature: the heat then booked from the mixed temperature is not the sum of the heats the streams carried.
 """
 import numpy as np
 
 from pandaprosumer.constants import CELSIUS_TO_K
+
+#: Convergence tolerance [°C] and iteration cap of the fixed point on the heat capacity
+_TOL_C = 1e-12
+_MAX_ITER = 50
 
 
 def enthalpy_change_j_per_kg(fluid, t_from_c, t_to_c):
@@ -23,7 +26,7 @@ def enthalpy_change_j_per_kg(fluid, t_from_c, t_to_c):
     return fluid.get_heat_capacity(CELSIUS_TO_K + (t_from_c + t_to_c) / 2) * (t_to_c - t_from_c)
 
 
-def mix_temperature_c(fluid, mdots_kg_per_s, temperatures_c, t_ref_c, tol_c=1e-12, max_iter=50):
+def mix_temperature_c(fluid, mdots_kg_per_s, temperatures_c, t_ref_c):
     """
     Temperature of the mix of fluid streams, by an enthalpy balance referenced to ``t_ref_c``: the mix carries,
     relative to ``t_ref_c``, the sum of the enthalpies the streams carry relative to it.
@@ -44,15 +47,7 @@ def mix_temperature_c(fluid, mdots_kg_per_s, temperatures_c, t_ref_c, tol_c=1e-1
     if mdot_total_kg_per_s <= 0:
         return float(temperatures_c.mean())
     h_w = sum(m * enthalpy_change_j_per_kg(fluid, t_ref_c, t) for m, t in zip(mdots_kg_per_s, temperatures_c))
-    t_mix_c = float(np.dot(mdots_kg_per_s, temperatures_c) / mdot_total_kg_per_s)
-    # Fixed point on the heat capacity, which varies slowly with the temperature: a few iterations
-    for _ in range(max_iter):
-        cp_j_per_kgk = fluid.get_heat_capacity(CELSIUS_TO_K + (t_ref_c + t_mix_c) / 2)
-        t_next_c = t_ref_c + h_w / (mdot_total_kg_per_s * cp_j_per_kgk)
-        if abs(t_next_c - t_mix_c) <= tol_c:
-            return t_next_c
-        t_mix_c = t_next_c
-    return t_mix_c
+    return heated_temperature_c(mean_heat_capacity_kj_per_kgk(fluid), t_ref_c, h_w / 1e3, mdot_total_kg_per_s)
 
 
 def mean_heat_capacity_kj_per_kgk(fluid):
@@ -74,7 +69,7 @@ def as_heat_capacity_function(cp_kj_per_kgk):
     return lambda t_from_c, t_to_c: cp_kj_per_kgk
 
 
-def heated_temperature_c(cp_kj_per_kgk, t_in_c, q_kw, mdot_kg_per_s, tol_c=1e-12, max_iter=50):
+def heated_temperature_c(cp_kj_per_kgk, t_in_c, q_kw, mdot_kg_per_s):
     """
     Outlet temperature of ``mdot_kg_per_s`` entering at ``t_in_c`` and receiving ``q_kw``, with the heat capacity
     at the mean of the inlet and that outlet: ``mdot * cp(t_in, t_out) * (t_out - t_in) = q``.
@@ -87,9 +82,24 @@ def heated_temperature_c(cp_kj_per_kgk, t_in_c, q_kw, mdot_kg_per_s, tol_c=1e-12
     """
     cp_function = as_heat_capacity_function(cp_kj_per_kgk)
     t_out_c = t_in_c + q_kw / (mdot_kg_per_s * cp_function(t_in_c, t_in_c))
-    for _ in range(max_iter):
+    # Fixed point on the heat capacity, which varies slowly with the temperature: a few iterations
+    for _ in range(_MAX_ITER):
         t_next_c = t_in_c + q_kw / (mdot_kg_per_s * cp_function(t_in_c, t_out_c))
-        if abs(t_next_c - t_out_c) <= tol_c:
+        if abs(t_next_c - t_out_c) <= _TOL_C:
             return t_next_c
         t_out_c = t_next_c
     return t_out_c
+
+
+def mass_flow_for_heat_kg_per_s(cp_kj_per_kgk, t_in_c, t_out_c, q_kw):
+    """
+    Mass flow that receives ``q_kw`` heated from ``t_in_c`` to ``t_out_c``, the inverse of
+    :func:`heated_temperature_c`: ``q / (cp(t_in, t_out) * (t_out - t_in))``.
+
+    :param cp_kj_per_kgk: A constant heat capacity in kJ/(kg K) or a function ``cp(t_from_c, t_to_c)``
+    :param t_in_c: The inlet temperature in °C
+    :param t_out_c: The outlet temperature in °C, different from ``t_in_c``
+    :param q_kw: The heat received in kW
+    :return: The mass flow in kg/s
+    """
+    return q_kw / (as_heat_capacity_function(cp_kj_per_kgk)(t_in_c, t_out_c) * (t_out_c - t_in_c))

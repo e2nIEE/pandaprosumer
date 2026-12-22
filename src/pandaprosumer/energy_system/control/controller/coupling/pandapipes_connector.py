@@ -110,8 +110,7 @@ class PandapipesConnectorController(BasicProsumerController):
                 else:
                     # If the inlet mass flow is higher than the one required,
                     # model a bypass on the inlet side where the extra mass flow doesn't exchange heat.
-                    # The return is the mix of the bypass (at the feed) and the responders' return, by an
-                    # enthalpy balance from the feed: the network books the heat the responders take
+                    # Mix the bypass by enthalpy from the feed, so the network books the heat the responders take
                     # (the received mass flow is > 0 in this branch)
                     mdot_bypass_kg_per_s = self._mdot_received_kg_per_s - mdot_delivered_kg_per_s
                     t_return_out_c = mix_temperature_c(prosumer.fluid, [mdot_bypass_kg_per_s, mdot_delivered_kg_per_s],
