@@ -3,6 +3,7 @@ import pytest
 import numpy as np
 from pandaprosumer import create_empty_prosumer_container, create_period, create_heat_pump, create_controlled_heat_pump
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
+from pandaprosumer.library.fluid_mixing import enthalpy_change_j_per_kg
 from pandaprosumer.controller.models.heat_pump import ShadowedInputWarning
 
 
@@ -458,8 +459,7 @@ class TestHeatPump:
         hp_controller.time_step(prosumer, "2020-01-01 00:00:00")
         hp_controller.control_step(prosumer)
 
-        # The evaporator outlet is the enthalpy mix of the drawn flow (5 degC) and the bypass (20 degC):
-        # 6.5305 degC, not the mass-weighted 6.5332 degC (see test_heat_pump_evaporator_balance.py)
+        # The evaporator outlet is the enthalpy mix of the drawn flow (5 degC) and the bypass (20 degC)
         expected = [418.3354, 142.14993062, 276.18546938, 2.94291667, 2., 30., 80., 4.89167745, 20., 6.53048743]
         assert hp_controller.step_results == pytest.approx(np.array([expected]))
         assert hp_controller.result_mass_flow_with_temp == [{FluidMixMapping.TEMPERATURE_KEY: 80.,
@@ -1042,3 +1042,44 @@ def test_no_temperature_lift_turns_the_heat_pump_off(mode):
         assert (q_cond_kw, p_comp_kw) == (0, 0)
     else:
         assert q_cond_kw > 0 and cop > 0
+
+
+def _run_heat_pump_on_20c_source(mdot_evap_provided_kg_per_s, **params):
+    """One step of a heat pump delivering 2 kg/s from 30 to 80 degC, its source fed at 20 degC."""
+    prosumer = create_empty_prosumer_container()
+    idx = create_controlled_heat_pump(prosumer, order=0, period=_default_period(prosumer), **_default_argument(),
+                                      **params)
+    hp = prosumer.controller.iloc[idx].object
+    hp.inputs = np.array([[np.nan]])  # the source temperature comes with its fluid only
+    hp.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY] = 20.
+    hp.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY] = mdot_evap_provided_kg_per_s
+    hp.t_m_to_deliver = lambda x: (80, 30, [2])
+    hp.time_step(prosumer, "2020-01-01 00:00:00")
+    hp.control_step(prosumer)
+    return hp, dict(zip(hp.result_columns, hp.step_results[0]))
+
+
+def _source_heat_kw(hp, res):
+    """The heat the source gives up: its whole flow from its temperature to the evaporator outlet."""
+    return res["mdot_evap_kg_per_s"] * enthalpy_change_j_per_kg(hp.evap_fluid, res["t_evap_out_c"],
+                                                                res["t_evap_in_c"]) / 1e3
+
+
+@pytest.mark.parametrize("surplus_kg_per_s", [.5, 5., 50.])
+def test_evaporator_bypass_books_the_heat_the_source_gives_up(surplus_kg_per_s):
+    """Fed more than it draws, the evaporator books the heat its whole source flow gives up."""
+    _, drawn_res = _run_heat_pump_on_20c_source(np.nan)
+    mdot_provided_kg_per_s = drawn_res["mdot_evap_kg_per_s"] + surplus_kg_per_s
+    hp, res = _run_heat_pump_on_20c_source(mdot_provided_kg_per_s)
+    assert res["mdot_evap_kg_per_s"] == pytest.approx(mdot_provided_kg_per_s)
+    assert res["t_evap_out_c"] < res["t_evap_in_c"]
+    assert res["q_evap_kw"] == pytest.approx(_source_heat_kw(hp, res), rel=1e-9)
+
+
+def test_short_air_evaporator_books_heat_with_the_air_heat_capacity():
+    """An air source fed half the flow the heat pump needs: the evaporator heat is the air's."""
+    _, full_res = _run_heat_pump_on_20c_source(np.nan, evap_fluid="air")
+    hp, res = _run_heat_pump_on_20c_source(full_res["mdot_evap_kg_per_s"] / 2, evap_fluid="air")
+    assert res["mdot_evap_kg_per_s"] == pytest.approx(full_res["mdot_evap_kg_per_s"] / 2)
+    assert res["q_evap_kw"] == pytest.approx(_source_heat_kw(hp, res), rel=1e-9)
+    assert res["q_evap_kw"] == pytest.approx(full_res["q_evap_kw"] / 2, rel=1e-2)
