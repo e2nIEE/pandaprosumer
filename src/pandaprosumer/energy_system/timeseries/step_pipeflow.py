@@ -16,11 +16,13 @@ import hashlib
 import numpy as np
 import pandapipes
 import pandas as pd
-from pandapipes.idx_branch import LENGTH, TEXT, TOUTINIT, D
-try:
-    from pandapipes.idx_branch import U  # heat transfer coefficient column, named ALPHA before pandapipes 0.19
+try:  # pandapipes >= 0.19: the branch columns are attributes of IdxBranch, the heat transfer coefficient is U
+    from pandapipes.idx_branch import IdxBranch as _branch
+    U = _branch.U
 except ImportError:
-    from pandapipes.idx_branch import ALPHA as U
+    import pandapipes.idx_branch as _branch
+    U = _branch.ALPHA
+LENGTH, TEXT, TOUTINIT, D = _branch.LENGTH, _branch.TEXT, _branch.TOUTINIT, _branch.D
 from pandapipes.pf.pipeflow_setup import get_lookup
 
 # Inputs are compared at this many decimals: a plant reaching its setpoint writes e.g. 358.149999995 K for
