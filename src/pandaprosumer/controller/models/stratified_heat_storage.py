@@ -506,7 +506,7 @@ class StratifiedHeatStorageController(BasicProsumerController):
                         t_min_useful_c = t_demand_in_c + 1.0  # ≥1 K usable ΔT floor
                     if t_discharge_out_c >= t_min_useful_c and t_discharge_out_c - t_demand_in_c > 0.5:
                         e_demand = mdot_demand_kg_per_s * (t_demand_out_c - t_demand_in_c)
-                        e_bypass = mdot_bypass_kg_per_s * (t_received_in_c - t_demand_out_c)
+                        e_bypass = mdot_bypass_kg_per_s * (t_received_in_c - t_demand_in_c)
                         mdot_discharge_kg_per_s = max(0.0, (e_demand - e_bypass) / (t_discharge_out_c - t_demand_in_c))
                     else:
                         mdot_discharge_kg_per_s = 0.0

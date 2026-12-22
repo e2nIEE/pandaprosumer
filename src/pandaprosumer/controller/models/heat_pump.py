@@ -554,12 +554,15 @@ class HeatPumpController(BasicProsumerController):
             result_fluid_mix.append({FluidMixMapping.TEMPERATURE_KEY: t_cond_out_c,
                                      FluidMixMapping.MASS_FLOW_KEY: mdot_kg_per_s})
 
-        # Forced ON at near-zero duty, COP < 1 makes q_evap slightly negative: floor it at 0.
+        # Forced ON at near-zero duty, COP < 1 makes q_evap slightly negative: floor it at 0, so no
+        # heat is drawn from the source (no flow on a free source, a fixed supplied flow is bypassed).
         if q_evap_kw < 0.0:
             assert q_evap_kw > -5.0, (
                 f"Heat Pump {self.name} q_evap_kw grossly negative ({q_evap_kw}) "
                 f"for timestep {self.time} in prosumer {prosumer.name}")
             q_evap_kw = 0.0
+            mdot_evap_kg_per_s = max(mdot_evap_kg_per_s, 0.0)
+            t_evap_out_c = t_evap_in_c
 
         result = np.array([[q_cond_kw, p_comp_kw, q_evap_kw, cop_hp,
                             mdot_cond_kg_per_s, t_cond_in_c, t_cond_out_c,
