@@ -463,11 +463,8 @@ class TestHeatPump:
 
     def test_controller_run_control_demand_higher_mass_flow_cop_cap(self):
         """
-        Reverse path (fixed evaporator mass flow exceeds the HP-required flow) must
-        still honour max_cop. With a low temperature lift the uncapped Carnot COP is
-        well above the bound; the cap has to fire on the _calculate_heat_pump_reverse
-        path, not only on the forward path. Regression for the June coupled run where
-        the ECS HP reported COP 4-6 despite max_cop=4.0.
+        With a fixed evaporator flow below the required one (reverse path), the COP is still capped at max_cop.
+        With a low lift the uncapped COP exceeds max_cop.
         """
         prosumer = create_empty_prosumer_container()
         params = dict(_default_argument())
@@ -476,9 +473,7 @@ class TestHeatPump:
                                                         period=_default_period(prosumer),
                                                         **params)
         hp_controller = prosumer.controller.iloc[hp_controller_idx].object
-        # Low lift (45 -> 50) -> uncapped Carnot COP ~ 0.5 * (50+273.15)/(50-45) ~ 32.
-        # Large condenser demand with a small supplied evaporator flow forces the
-        # HP-required evaporator flow above the supplied flow -> reverse path.
+        # Low lift (45 -> 50): uncapped COP ~ 0.5 * (50+273.15)/(50-45) ~ 32
         hp_controller.inputs = np.array([[45]])
         hp_controller.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY] = 45
         hp_controller.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY] = 1.0
@@ -487,11 +482,31 @@ class TestHeatPump:
         hp_controller.control_step(prosumer)
 
         q_cond_kw, p_comp_kw, _q_evap_kw, cop = hp_controller.step_results[0][:4]
-        assert p_comp_kw > 1e-3, "HP should be running"
-        assert cop == pytest.approx(params['max_cop'], abs=1e-3), \
-            f"reverse-path COP {cop} not capped at {params['max_cop']}"
-        assert q_cond_kw / p_comp_kw == pytest.approx(cop, rel=1e-6), \
-            "q_cond / p_comp must equal the reported (capped) COP"
+        assert p_comp_kw > 1e-3
+        assert cop == pytest.approx(params['max_cop'], abs=1e-3)
+        assert q_cond_kw / p_comp_kw == pytest.approx(cop, rel=1e-6)
+
+    def test_controller_run_control_cop_below_one(self):
+        """
+        With a COP below 1 at a small duty, q_evap is floored at 0 and the evaporator draws no flow.
+        """
+        prosumer = create_empty_prosumer_container()
+        params = dict(_default_argument(), carnot_efficiency=0.1)
+        hp_controller_idx = create_controlled_heat_pump(prosumer, order=0, period=_default_period(prosumer),
+                                                        **params)
+        hp_controller = prosumer.controller.iloc[hp_controller_idx].object
+        # COP = 0.1 * (80+273.15)/(80-20) ~ 0.59: q_cond ~ 4.2 kW, p_comp ~ 7.1 kW, q_evap ~ -2.9 kW
+        hp_controller.inputs = np.array([[20]])
+        hp_controller.t_m_to_deliver = lambda x: (80, 30, [.02])
+        hp_controller.time_step(prosumer, "2020-01-01 00:00:00")
+        hp_controller.control_step(prosumer)
+
+        res = dict(zip(hp_controller.result_columns, hp_controller.step_results[0]))
+        assert res["cop"] < 1
+        assert res["p_comp_kw"] > res["q_cond_kw"] > 0
+        assert res["q_evap_kw"] == 0
+        assert res["mdot_evap_kg_per_s"] == 0
+        assert res["t_evap_out_c"] == pytest.approx(20)
 
     def test_controller_run_control_demand_lower_mass_flow(self):
         """

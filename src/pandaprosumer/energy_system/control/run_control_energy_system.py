@@ -88,19 +88,6 @@ def run_control(energy_system, ctrl_variables=None, max_iter=30, **kwargs):
     :return: runs an entire control loop
     :rtype: None
     """
-    nets = getattr(energy_system, "nets", {}) or {}
-    prosumers = getattr(energy_system, "prosumer", {}) or {}
-    logger.info("Running energy system control with %d net(s) [%s] and %d prosumer(s) [%s]",
-                len(nets),
-                ", ".join("%s (%s)" % (name, type(net).__name__) for name, net in nets.items()) or "none",
-                len(prosumers),
-                ", ".join(str(name) for name in prosumers) or "none")
-    if not nets:
-        logger.warning("Energy system contains no net (no pandapipes/pandapower network): "
-                       "network-driven convergence cannot occur; the run relies solely on prosumers.")
-    if not prosumers:
-        logger.warning("Energy system contains no prosumer.")
-
     ctrl_variables = prepare_run_ctrl(energy_system, ctrl_variables)
 
     controller_order = ctrl_variables['controller_order']
@@ -111,12 +98,8 @@ def run_control(energy_system, ctrl_variables=None, max_iter=30, **kwargs):
     # initial run (takes time, but is not needed for every kind of controller)
     ctrl_variables = net_initialization_multinet(energy_system, ctrl_variables, **kwargs)
 
-    if not nets:
-        # net_initialization_multinet leaves 'converged' False when there is no net to run a
-        # pipeflow/loadflow. With no net there is nothing that could fail to converge, so the
-        # network convergence flag is vacuously True. Without this, control_implementation's
-        # `while ... and converged` guard would never step the prosumer controllers and
-        # check_final_convergence would raise NetCalculationNotConverged on a prosumer-only system.
+    if not energy_system['nets']:
+        # No net, nothing can fail to converge: mark it converged, else the prosumers are never stepped
         ctrl_variables['converged'] = True
 
     # run each controller step in given controller order
@@ -156,7 +139,7 @@ def get_controller_order_energy_system(energy_system):
             continue
         nets = [net] * len(net.controller)
         comp_list += nets
-        controller_list += [net.controller.values]
+        controller_list += [net.controller[energy_system.controller.columns].values]
 
     for pros_name in energy_system['prosumer'].keys():
         prosumer = energy_system['prosumer'][pros_name]
@@ -168,7 +151,7 @@ def get_controller_order_energy_system(energy_system):
         controller['initial_run'] = False
         controller['recycle'] = False
         comp_list += prosumers
-        controller_list += [controller.values]
+        controller_list += [controller[energy_system.controller.columns].values]
 
     if not len(controller_list):
         # if no controllers are in the net, we have no levels and no order lists

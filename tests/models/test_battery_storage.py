@@ -2,7 +2,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pandaprosumer.controller import BatteryStorageController
 from pandaprosumer.controller.data_model import BatteryStorageControllerData
 from pandaprosumer.create import create_battery_storage, create_empty_prosumer_container, create_period
 from pandaprosumer.create_controlled import create_controlled_battery_storage, create_controlled_const_profile
@@ -24,11 +23,14 @@ def _battery(prosumer, period, **kwargs):
     return create_controlled_battery_storage(prosumer, period=period, **params)
 
 
-def _step(prosumer, index, request_kw, time="2020-01-01 00:00:00"):
+def _step(prosumer, index, request_kw, repeat=1):
+    """Run the first time step, with ``repeat`` control steps, and return the results by column."""
     controller = prosumer.controller.object.at[index]
-    controller.time_step(prosumer, pd.Timestamp(time, tz="utc"))
+    controller.time_step(prosumer, pd.Timestamp("2020-01-01 00:00:00", tz="utc"))
     controller.inputs = np.array([[request_kw]])
-    controller.control_step(prosumer)
+    for _ in range(repeat):
+        controller.applied = False
+        controller.control_step(prosumer)
     return dict(zip(controller.result_columns, controller.step_results[0], strict=True))
 
 
@@ -47,7 +49,7 @@ class TestBatteryStorage:
         assert "soc" in data.result_columns and "p_storage_kw" in data.result_columns
 
     def test_each_result_lands_in_its_own_column(self):
-        """Regression: e_stored_kwh and p_request_unmet_kw used to be written swapped."""
+        """e_stored_kwh and p_request_unmet_kw are not swapped."""
         prosumer, period = _prosumer()
         index = _battery(prosumer, period)
         result = _step(prosumer, index, 80.0)  # 80 kW asked, 40 kWh above soc_min → 40 kW delivered
@@ -74,13 +76,7 @@ class TestBatteryStorage:
         """A prosumer coupled to a network may run a controller twice in one step: the SOC must not move twice."""
         prosumer, period = _prosumer()
         index = _battery(prosumer, period)
-        controller = prosumer.controller.object.at[index]
-        controller.time_step(prosumer, pd.Timestamp("2020-01-01 00:00:00", tz="utc"))
-        controller.inputs = np.array([[10.0]])
-        controller.control_step(prosumer)
-        controller.applied = False
-        controller.control_step(prosumer)
-        result = dict(zip(controller.result_columns, controller.step_results[0], strict=True))
+        result = _step(prosumer, index, 10.0, repeat=2)
         assert result["e_stored_kwh"] == pytest.approx(40.0)
 
     def test_time_series_run_with_mapped_requests(self):
