@@ -16,7 +16,11 @@ import hashlib
 import numpy as np
 import pandapipes
 import pandas as pd
-from pandapipes.idx_branch import ALPHA, LENGTH, TEXT, TOUTINIT, D
+from pandapipes.idx_branch import LENGTH, TEXT, TOUTINIT, D
+try:
+    from pandapipes.idx_branch import U  # heat transfer coefficient column, named ALPHA before pandapipes 0.19
+except ImportError:
+    from pandapipes.idx_branch import ALPHA as U
 from pandapipes.pf.pipeflow_setup import get_lookup
 
 # Inputs are compared at this many decimals: a plant reaching its setpoint writes e.g. 358.149999995 K for
@@ -46,7 +50,7 @@ def pipe_heat_loss_w(net):
         return 0.0
     start, end = lookup["pipe"]
     pipes = net["_pit"]["branch"][start:end]
-    return float((pipes[:, ALPHA] * np.pi * pipes[:, D] * pipes[:, LENGTH] * (pipes[:, TOUTINIT] - pipes[:, TEXT])).sum())
+    return float((pipes[:, U] * np.pi * pipes[:, D] * pipes[:, LENGTH] * (pipes[:, TOUTINIT] - pipes[:, TEXT])).sum())
 
 
 def _input_fingerprint(net):
