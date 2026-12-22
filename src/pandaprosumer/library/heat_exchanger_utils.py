@@ -105,12 +105,9 @@ def compute_temp(q_ratio, q_u_w, t_in_c, t_fluid_in_c, t_fluid_out_c,
         a = delta_t / (q_ratio * lmtd_n)
 
         if a > HeatExchangerControl.OUT_OF_RANGE_THRESHOLD:
-            # The exchanger is far oversized for the requested duty (q_ratio << 1): the LMTD
-            # solution `a*x + log(1-x) = 0` has 1-x = exp(-a) below double precision, which the
-            # dichotomy cannot resolve. Its a -> inf limit is well defined though: the outlet
-            # pinches on the other side's inlet (delta_t_result -> 0). Take that limit instead
-            # of giving up (the former `t_out_c = t_in_c` zeroed this side while the caller kept
-            # the other side's result -> energy created at the exchanger boundary).
+            # The exchanger is far oversized for the requested duty (q_ratio << 1): 1-x = exp(-a) is below
+            # double precision, so the dichotomy cannot resolve it. Take the a -> inf limit instead: the
+            # outlet pinches on the other side's inlet (delta_t_result -> 0).
             logger.debug(f"Heat Exchanger far below nominal duty (a={a:.1f} > "
                          f"{HeatExchangerControl.OUT_OF_RANGE_THRESHOLD}, q_u_w={q_u_w:.0f}W, "
                          f"t_in_c={t_in_c}°C, t_fluid_out_c={t_fluid_out_c}°C): pinching the outlet "

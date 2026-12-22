@@ -265,15 +265,7 @@ though: the exchanger behaves as infinitely large for the requested duty and the
 the secondary inlet, :math:`\Delta T_\text{cold} = 0`, :math:`T_{1_\text{out}} = T_{2_\text{in}}`, with
 :math:`\dot{m}_1 = \frac{Q_2}{Cp_1 (T_{1_\text{in}} - T_{2_\text{in}})}`. This is the same answer the dichotomy
 returns for :math:`a` between about 23 and 36. This regime is reached as soon as the requested duty is a few
-percent of the nominal one (e.g. a 4 MW exchanger asked for 250 kW with a large :math:`\Delta T_\text{hot}`),
-so oversized exchangers driven by a small demand spend most of their time in it.
-
-.. note::
-    Until this limit was implemented, the model gave up in this regime and zeroed the primary side
-    (:math:`T_{1_\text{out}} = T_{1_\text{in}}`, :math:`\dot{m}_1 = 0`) while the secondary result was still
-    delivered downstream: the responder booked :math:`\dot{m}_2 Cp_2 \Delta T_2` while the exchanger booked
-    :math:`Q = 0`, i.e. energy was created at the exchanger boundary. The regression test
-    ``tests/models/test_heat_exchanger_oversized.py`` pins the current behaviour.
+percent of the nominal one, so oversized exchangers driven by a small demand spend most of their time in it.
 
 **Energy conservation at the boundary.** After these calculations, if :math:`\dot{m}_1 = 0`, the secondary
 mass flow :math:`\dot{m}_2` is set to 0 and the secondary output temperature :math:`T_{2_\text{out}}` is set to
@@ -312,7 +304,6 @@ Numerical constants
 
    "OUT_OF_RANGE_THRESHOLD", "36.5", "Value of :math:`a` above which the pinch limit :math:`T_{1_\text{out}} = T_{2_\text{in}}` replaces the dichotomy"
    "DICHOTOMY_CONVERGENCE_THRESHOLD", "1e-12", "Convergence threshold of the dichotomy on :math:`X`"
-   "MIN_PRIMARY_MASS_FLOW_KG_PER_S", "0.0556 (0.2 m3/h)", "Historical minimum primary flow; not used by the current model"
 
 Logging
 --------

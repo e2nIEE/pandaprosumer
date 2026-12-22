@@ -15,15 +15,7 @@ from pandaprosumer.controller.power_cap import _capped, _setpoint
 
 
 class ShadowedInputWarning(UserWarning):
-    """
-    Raised when a heat pump's evaporator receives both a FluidMixMapping (``fluid_evap``) and a mapped
-    ``t_evap_in_c`` value. The fluid's temperature takes precedence whenever it is set, so the mapped
-    ``t_evap_in_c`` is silently ignored - usually a wiring mistake (e.g. a source temperature profile
-    left connected next to a source fluid). Emitted once per controller.
-
-    Filter with ``warnings.simplefilter("ignore", ShadowedInputWarning)`` if both inputs are intended
-    (``t_evap_in_c`` as a fallback for the steps where the fluid delivers nothing).
-    """
+    """A heat pump's evaporator receives both a fluid and a mapped ``t_evap_in_c``: the fluid wins."""
 
 
 class HeatPumpController(BasicProsumerController):
@@ -90,10 +82,8 @@ class HeatPumpController(BasicProsumerController):
             return
         self._warned_shadowed_t_evap_in = True
         warn(
-            (f"{self.name_class()} '{self.name}' at timestep {self.time}: the evaporator receives both a fluid "
-             f"(t={t_fluid_c:.2f} C) and a mapped t_evap_in_c ({t_mapped_c:.2f} C). The fluid's temperature "
-             f"takes precedence; t_evap_in_c is ignored whenever the fluid is set. Disconnect one of the two "
-             f"inputs unless t_evap_in_c is meant as a fallback. (Reported once for this controller.)"),
+            (f"{self.name_class()} '{self.name}' at timestep {self.time}: t_evap_in_c is ignored, the evaporator "
+             f"fluid ({t_fluid_c:.2f} C) takes precedence over the mapped value ({t_mapped_c:.2f} C)."),
             ShadowedInputWarning,
             stacklevel=2,
         )

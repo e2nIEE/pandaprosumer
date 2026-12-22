@@ -64,8 +64,8 @@ Input Static Data
 Input Time Series
 -------------------
 
-Both inputs are optional dispatch setpoints for an external controller (e.g. a MILP supervisor, or an optimiser
-result replayed through a :ref:`ConstProfileController <const_profile_controller>` and a :ref:`GenericMapping <GenericMapping>`).
+Both inputs are optional dispatch setpoints for an external controller (e.g. an optimised schedule mapped through a
+:ref:`ConstProfileController <const_profile_controller>` and a :ref:`GenericMapping <GenericMapping>`).
 When an input is not mapped (NaN) or negative, no setpoint applies and the storage uses its own charge/discharge logic
 for that timestep. ``0.0`` is a setpoint (force no charge / no discharge). The setpoint is taken into account both in
 the mass flow the storage requests from its upstream producer and in the charge / bypass / discharge split, so the
