@@ -638,8 +638,7 @@ class MappedController(Controller):
             stacklevel=3,
         )
 
-    def _check_return_contract(self, container, t_return_c, mdot_kg_per_s, cp_fluid_kj_per_kgk,
-                               tol_kw=RETURN_CONTRACT_TOL_KW):
+    def _check_return_contract(self, t_return_c, mdot_kg_per_s, cp_fluid_kj_per_kgk, tol_kw=RETURN_CONTRACT_TOL_KW):
         """
         Warn when this responder finalizes with a return temperature that differs from the one it promised its
         initiators (``t_keep_return_c``, set in ``t_m_to_receive``).
@@ -649,7 +648,6 @@ class MappedController(Controller):
         ``mdot * cp * (t_keep_return - t_return)`` booked on one side of the boundary only. Call it in the branch
         that finalizes, with the return actually handed back.
 
-        :param container: The prosumer/net/energy_system object
         :param t_return_c: Return temperature actually handed back to the initiators [°C]
         :param mdot_kg_per_s: Mass flow received from the initiators [kg/s]
         :param cp_fluid_kj_per_kgk: Heat capacity of the fluid [kJ/(kg.K)]

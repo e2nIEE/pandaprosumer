@@ -75,7 +75,7 @@ mass and energy balances at both FluidMix interfaces still close.
     :header: "Parameter", "Description", "Unit"
 
     "mdot_charge_setpoint_kg_per_s ", "Imposed charge mass flow. Clamped to the mass flow actually received from\ upstream, ignored when the tank is full. The discharge (if free) is then sized to\ cover the remaining demand energy.", "kg/s"
-    "mdot_discharge_setpoint_kg_per_s ", "Imposed discharge mass flow from the top of the storage. Clamped to zero\ when the top layer is not warmer than the demand return. The bypass (if free) is\ then sized to cover the remaining demand energy and the surplus received charges the tank.", "kg/s"
+    "mdot_discharge_setpoint_kg_per_s ", "Imposed discharge mass flow through the ``discharge_out`` connection (the top by default). Clamped to zero\ when that layer is not warmer than the demand return. The bypass (if free) is\ then sized to cover the remaining demand energy and the surplus received charges the tank.", "kg/s"
 
 Output Time Series
 -------------------
@@ -103,24 +103,19 @@ water is kept for later), ``charge_out`` draws the coldest layer (the best retur
 The layers are solved in conservative finite volumes: the flow through each interface is what enters the layers
 above it minus what leaves them, carried at the upwind layer's temperature with the superbee limiter, inflows enter
 at their own temperature and outflows leave at their layer's. The heat of the layers therefore changes by exactly
-what the connections bring minus the wall losses, whatever the heights and the flows (the scheme used before, a
-uniform net flow with end-layer boundary terms, lost or created a few percent when charging and discharging at
-once, up to 20 % of a step's exchange; ``tests/models/test_shs_ports.py``). A layer left warmer than the one above
+what the connections bring minus the wall losses, whatever the heights and the flows. A layer left warmer than the one above
 it (a return hotter than the bottom, a charge colder than the top, a mid-height inflow colder than its layer, an
 inverted initial profile) is mixed with its neighbours after every sub-step until the profile is monotone again,
 at constant heat, the way buoyancy undoes an inversion within minutes in a real tank.
 
 Exchanged energy
 -----------------------
-Over a step the water leaves the tank as a plug: the charge return is the layers the charge pushes out of its outlet
-(from the outlet towards its inlet), the discharge is the layers it draws from its outlet, both at their mean temperature (beyond the tank's mass, the inflow passes
-through). The storage requests from its source the mass that pushes out every bottom layer still more than 0.5 K
-(``MIN_CHARGE_DELTA_T_K``) under the charge temperature and promises it that plug's mean return; on a reapply pass it
-splits the energy the source actually delivered the same way. A charge no warmer than the water it would push out
-passes by without exchange, what the tank cannot take within a step goes to the demand when there is one, and a
-discharge delivers the energy the split planned (or what the tank holds) by drawing the mass that carries it. So the
-heat the storage books equals the change of its layers' energy, up to the wall losses and the solver's numerical
-diffusion (``tests/integrations/test_shs_energy_invariants.py``).
+Over a step the water leaves the tank as a plug: the charge return and the discharge are the layers pushed out of
+their outlet, at their mean temperature. The storage asks its source for the mass that pushes out every layer still
+more than 0.5 K (``MIN_CHARGE_DELTA_T_K``) under the charge temperature, and promises it that plug's mean return.
+What the tank cannot take within a step goes to the demand, and a discharge draws the mass that carries the energy
+the split planned. The heat the storage books therefore equals the change of its layers' energy, up to the wall
+losses and the solver's numerical diffusion.
 
 Mapping
 -----------------------

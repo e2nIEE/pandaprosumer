@@ -7,6 +7,7 @@ import logging as pplog
 import numpy as np
 
 from .mapped import MappedController
+from ..constants import CELSIUS_TO_K
 from ..mapping import FluidMixMapping
 
 logger = pplog.getLogger(__name__)
@@ -238,3 +239,15 @@ class BasicProsumerController(MappedController):
     def is_supervisor(self):
         """Return True if this controller is a Supervisor instance (overridden by Supervisor)."""
         return False
+
+    def _t_out_carrying_c(self, q_kw, mdot_kg_per_s, t_in_c, cp_fluid_kj_per_kgk):
+        """
+        Outlet temperature at which ``mdot_kg_per_s`` heated from ``t_in_c`` carries exactly ``q_kw``, with the
+        fluid's cp re-evaluated at the mean temperature.
+
+        :return: (t_out_c, cp_fluid_kj_per_kgk at the mean temperature)
+        """
+        for _ in range(5):
+            t_out_c = t_in_c + q_kw / (cp_fluid_kj_per_kgk * mdot_kg_per_s)
+            cp_fluid_kj_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_out_c + t_in_c) / 2) / 1000
+        return t_out_c, cp_fluid_kj_per_kgk

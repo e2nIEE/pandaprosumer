@@ -273,10 +273,8 @@ class ElectricBoilerController(BasicProsumerController):
             cp_fluid_kj_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_out_c + t_in_c) / 2) / 1000
             efficiency_percent = self._get_element_param(prosumer, 'efficiency_percent')
             if mdot_used_kg_per_s > tol:
-                # cp re-evaluated at the new mean temperature, so the stream carries exactly q_kw
-                for _ in range(5):
-                    t_out_c = t_in_c + q_kw / (cp_fluid_kj_per_kgk * mdot_used_kg_per_s)
-                    cp_fluid_kj_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_out_c + t_in_c) / 2) / 1000
+                t_out_c, cp_fluid_kj_per_kgk = self._t_out_carrying_c(q_kw, mdot_used_kg_per_s, t_in_c,
+                                                                      cp_fluid_kj_per_kgk)
                 mdot_delivered_kg_per_s = mdot_used_kg_per_s
                 # Reapply max_t_out_c constraint after mass/energy balance adjustment
                 max_t_out_c = self._get_element_param(prosumer, 'max_t_out_c')

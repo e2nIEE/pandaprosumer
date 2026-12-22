@@ -256,10 +256,8 @@ class HeatPumpController(BasicProsumerController):
                     default_delta_t_evap_c = self._get_element_param(prosumer, 'delta_t_evap_c')
                     return self._ramp_down(prosumer, t_cond_out_c, t_cond_in_c, t_evap_in_c, carnot_efficiency, default_delta_t_evap_c, max_decrease, pinch_c)
                    
-            # Complete shutdown (no ramp constraint or already at zero): no condenser flow, like the
-            # 'stays off' branch below. Handing the requested flow on at the promised return temperature
-            # would give the responders a stream labelled with a temperature the heat pump did not produce
-            # (a storage that returns it at another temperature books heat that nobody made)
+            # Complete shutdown (no ramp constraint or already at zero): no condenser flow, so the responders
+            # do not get a stream at a temperature the heat pump did not produce
             return (0, 0, 0, 0,
                     0, t_cond_in_c, t_cond_in_c,
                     0, t_evap_in_c, t_evap_in_c)
@@ -663,7 +661,7 @@ class HeatPumpController(BasicProsumerController):
         if np.isnan(self.t_keep_return_c) or mdot_evap_kg_per_s == 0 or abs(t_evap_out_c - self.t_keep_return_c) < TEMPERATURE_CONVERGENCE_THRESHOLD_C or len(self._get_mapped_initiators_on_same_level(prosumer)) == 0:
             # If the actual output temperature is the same as the promised one, the storage is correctly applied.
             # An evaporator source on another level is not rerun: report a return that differs from its promise
-            self._check_return_contract(prosumer, t_evap_out_c, mdot_evap_kg_per_s,
+            self._check_return_contract(t_evap_out_c, mdot_evap_kg_per_s,
                                         float(self.evap_fluid.get_heat_capacity(
                                             CELSIUS_TO_K + (t_evap_out_c + self.t_keep_return_c) / 2)) / 1e3)
             self.finalize(prosumer, result, result_fluid_mix)

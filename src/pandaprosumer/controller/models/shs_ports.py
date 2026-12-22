@@ -35,12 +35,16 @@ PORTS = ("charge_in", "charge_out", "discharge_out", "discharge_in")
 HEIGHT_PARAMS = {port: f"height_{port}_m" for port in PORTS}
 
 
+def default_port_layers(n_layers):
+    """The default layer of each connection, in ``PORTS`` order: charge in and discharge out at the top."""
+    return n_layers - 1, 0, n_layers - 1, 0
+
+
 def parse_auto_ports(value):
     """The set of ports placed automatically, from the ``auto_ports`` parameter (comma-separated)."""
     if value is None or (isinstance(value, float) and np.isnan(value)):
         return frozenset()
     names = {name.strip() for name in str(value).replace(";", ",").split(",") if name.strip()}
-    names -= {"None", "nan", "null"}
     unknown = names - set(PORTS)
     if unknown:
         raise ValueError(f"auto_ports: unknown connection(s) {sorted(unknown)}, expected some of {list(PORTS)}")
@@ -68,7 +72,7 @@ def auto_discharge_layer(layer_temps_c, t_feed_c):
     return int(warm[0]) if warm.size else int(np.argmax(temps))
 
 
-def plug_order(n_layers, outlet, inlet):
+def plug_order(outlet, inlet):
     """
     Layers in the order a flow from ``inlet`` to ``outlet`` pushes them out of ``outlet``: the outlet
     layer first, then towards the inlet. The layers beyond the outlet (away from the inlet) are not
@@ -125,7 +129,7 @@ def ports_convection_step(layer_temps_c, charge_in, charge_out, discharge_out, d
     The mass flow through the interface above layer ``i`` (downwards positive) is what enters the layers
     above it minus what leaves them. Each interface carries its flow at a face temperature: the upwind
     layer's, corrected towards the downwind one by the superbee limiter (second order where the profile is
-    smooth, first order at a front -- the scheme of ``tvd_convection_step``, interface by interface).
+    smooth, first order at a front).
     Inflows enter at their own temperature, outflows leave at their layer's, so the heat the layers gain is
     exactly the heat the connections bring minus what they take, the wall losses and nothing else. The layers
     the step leaves inverted are then mixed by buoyancy (``mix_inverted_layers``).
@@ -193,14 +197,9 @@ def ports_resolution_in_time(layer_temps_c, charge_in, charge_out, discharge_out
                              mdot_charge_kg_per_s, t_charge_c, mdot_discharge_kg_per_s, t_return_c,
                              t_ext_c, cp_j_per_kgk, rho_kg_per_m3, A_m2, dz_m, Sl_m2, S1_m2, SN_m2,
                              k_star_w_per_mk, U_w_per_m2k, U1_w_per_m2k, UN_w_per_m2k, resol, max_dt_s):
-    """``ports_convection_step`` repeated over sub-steps of at most ``max_dt_s`` (as tvd_resolution_in_time)."""
-    if resol < max_dt_s:
-        nb_intervals = 1
-        dt_s = resol
-    else:
-        offset = 1 if resol // max_dt_s != resol / max_dt_s else 0
-        nb_intervals = int(resol // max_dt_s + offset)
-        dt_s = resol / nb_intervals
+    """``ports_convection_step`` repeated over ``resol`` in equal sub-steps of at most ``max_dt_s``."""
+    nb_intervals = max(1, int(np.ceil(resol / max_dt_s)))
+    dt_s = resol / nb_intervals
     for _ in range(nb_intervals):
         layer_temps_c = ports_convection_step(layer_temps_c, charge_in, charge_out, discharge_out, discharge_in,
                                               mdot_charge_kg_per_s, t_charge_c, mdot_discharge_kg_per_s, t_return_c,

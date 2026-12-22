@@ -5,11 +5,12 @@ Module containing the StratifiedHeatStorageController class.
 import numpy as np
 
 from pandaprosumer.controller.base import BasicProsumerController
+from pandaprosumer.controller.power_cap import _setpoint
 from pandaprosumer.mapping import FluidMixMapping
 from pandaprosumer.constants import CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C
 from pandaprosumer.controller.models.shs_ports import (
-    HEIGHT_PARAMS, PORTS, auto_discharge_layer, auto_inlet_layer, layer_at_height, mix_inverted_layers,
-    parse_auto_ports, plug_order, ports_resolution_in_time,
+    HEIGHT_PARAMS, PORTS, auto_discharge_layer, auto_inlet_layer, default_port_layers, layer_at_height,
+    mix_inverted_layers, parse_auto_ports, plug_order, ports_resolution_in_time,
 )
 
 #: The tank is charged AT min_useful_temp_c, so a full tank sits on that threshold and the first wall
@@ -98,7 +99,7 @@ class StratifiedHeatStorageController(BasicProsumerController):
         self.U1_w_per_m2k = self.UN_w_per_m2k = self.U_w_per_m2k
 
         self.dz_m = self.H_m / self.N_l  # 𝛥z (layer high)
-        self._ports = (self.N_l - 1, 0, self.N_l - 1, 0)  # (charge_in, charge_out, discharge_out, discharge_in)
+        self._ports = default_port_layers(self.N_l)
 
         # Heat exchange areas with the environment: every layer loses through its
         # lateral surface (perimeter · dz); the bottom layer (1) and the top layer
@@ -151,7 +152,7 @@ class StratifiedHeatStorageController(BasicProsumerController):
                             mdot_charge_kg_per_s,
                             mdot_discharge_kg_per_s,
                             rho_kg_per_m3=None):
-        """Return the per-substep time-step used by the TVD solver.
+        """Return the per-substep time-step used by the layer solver.
 
         - numeric -> use the pinned value unchanged.
         - ``None`` / ``NaN`` (legacy default) -> use ``self.resol`` (no
@@ -233,6 +234,13 @@ class StratifiedHeatStorageController(BasicProsumerController):
         return np.array([any(responder is fed for fed in directly_fed)
                          for responder in self._get_mapped_responders(prosumer)], dtype=bool)
 
+    def _min_useful_temp_c(self, prosumer, t_demand_in_c):
+        """``min_useful_temp_c``, or 1 K above the demand return when it is not set (°C)."""
+        t_min_useful_c = self._get_element_param(prosumer, 'min_useful_temp_c')
+        if t_min_useful_c is None or np.isnan(t_min_useful_c):
+            return t_demand_in_c + 1.0
+        return t_min_useful_c
+
     def _residual_discharge_mdot(self, prosumer, e_residual_kgk, t_discharge_out_c, t_demand_in_c):
         """
         Discharge mass flow that carries the residual demand energy ``e_residual_kgk`` (in kg/s·K, i.e.
@@ -241,12 +249,10 @@ class StratifiedHeatStorageController(BasicProsumerController):
         Gate on min_useful_temp_c: once the top layer has fallen below the minimum usable temperature
         (minus ``MIN_USEFUL_MARGIN_K``) the tank is SPENT — the demand goes (honestly) uncovered. Without this gate the divisor
         (t_discharge_out − t_demand_in) → 0 as the tank drains toward the return temperature and the mass
-        flow explodes, blowing up the TVD layer solver ("SHS model has diverged" with a negative layer).
+        flow explodes, blowing up the layer solver ("SHS model has diverged" with a negative layer).
         The flow never carries more over the step than the energy stored above ``t_demand_in_c``.
         """
-        t_min_useful_c = self._get_element_param(prosumer, 'min_useful_temp_c')
-        if t_min_useful_c is None or np.isnan(t_min_useful_c):
-            t_min_useful_c = t_demand_in_c + 1.0  # ≥1 K usable ΔT floor
+        t_min_useful_c = self._min_useful_temp_c(prosumer, t_demand_in_c)
         if t_discharge_out_c >= t_min_useful_c - MIN_USEFUL_MARGIN_K and t_discharge_out_c - t_demand_in_c > 0.5:
             mdot_kg_per_s = max(0.0, e_residual_kgk / (t_discharge_out_c - t_demand_in_c))
             # The flow is sized on the top layer's temperature for the whole step: a nearly spent tank (a
@@ -320,9 +326,8 @@ class StratifiedHeatStorageController(BasicProsumerController):
         Kept in ``self._ports`` for the plug-flow helpers and the layer solver.
         """
         n = self.N_l
-        defaults = {"charge_in": n - 1, "charge_out": 0, "discharge_out": n - 1, "discharge_in": 0}
         layers = {port: layer_at_height(self._get_element_param(prosumer, HEIGHT_PARAMS[port]), n, self.dz_m, default)
-                  for port, default in defaults.items()}
+                  for port, default in zip(PORTS, default_port_layers(n))}
         auto = parse_auto_ports(self._get_element_param(prosumer, 'auto_ports'))
         temps_c = self._layer_temps_c
         if "charge_in" in auto and not np.isnan(t_charge_c):
@@ -339,12 +344,12 @@ class StratifiedHeatStorageController(BasicProsumerController):
     def _charge_order(self):
         """Layers in the order a charge pushes them out (from its outlet towards its inlet)."""
         charge_in, charge_out, _, _ = self._ports
-        return plug_order(self.N_l, charge_out, charge_in)
+        return plug_order(charge_out, charge_in)
 
     def _discharge_order(self):
         """Layers in the order a discharge draws them (from its outlet towards the return inlet)."""
         _, _, discharge_out, discharge_in = self._ports
-        return plug_order(self.N_l, discharge_out, discharge_in)
+        return plug_order(discharge_out, discharge_in)
 
     def _layer_masses_kg(self):
         """Mass of each layer (kg), bottom first."""
@@ -355,8 +360,7 @@ class StratifiedHeatStorageController(BasicProsumerController):
         """
         Charge mass flow (kg/s) that pushes out, over one step, every bottom layer still more than
         ``MIN_CHARGE_DELTA_T_K`` under ``t_charge_in_c`` (plug flow from the top). Layers within that margin
-        are full: counting them asked a full tank (layers a few mK under the target) for a whole tank volume
-        per step, which the source delivered and the tank could not hold.
+        count as full, so a full tank a few mK under the target asks for no charge.
         """
         order = self._charge_order()
         cold = np.flatnonzero(np.asarray(self._layer_temps_c, dtype=float)[order] < t_charge_in_c - MIN_CHARGE_DELTA_T_K)
@@ -456,17 +460,7 @@ class StratifiedHeatStorageController(BasicProsumerController):
         # and the reapply loop can only stagnate on an inconsistent state.
         mdot_charge_setpoint_kg_per_s = self._get_setpoint(prosumer, 'mdot_charge_setpoint_kg_per_s')
         mdot_discharge_setpoint_kg_per_s = self._get_setpoint(prosumer, 'mdot_discharge_setpoint_kg_per_s')
-        self._resolve_ports(prosumer, t_charge_in_c, t_demand_in_c, t_demand_out_c)
 
-        # Share of the demand the bypass has to serve: all of it, unless a forced
-        # discharge already carries part of the demand energy from the top layer.
-        mdot_bypass_demand_kg_per_s = mdot_demand_kg_per_s
-        if not np.isnan(mdot_discharge_setpoint_kg_per_s):
-            delta_t_discharge_c = self._layer_temps_c[self._ports[2]] - t_demand_in_c
-            e_demand_kgk = mdot_demand_kg_per_s * (t_demand_out_c - t_demand_in_c)
-            if delta_t_discharge_c > 0.5 and e_demand_kgk > 0:
-                e_residual_kgk = max(0.0, e_demand_kgk - mdot_discharge_setpoint_kg_per_s * delta_t_discharge_c)
-                mdot_bypass_demand_kg_per_s = mdot_demand_kg_per_s * e_residual_kgk / e_demand_kgk
         # If the required feed downstream temperature is null, it means that there is no downstream mapped controller
         # so ask treturn_required_c charge the storage at the min_useful_temp_c (or current top layer temperature ?)
         # (a demand served in parallel still sets the charge temperature: the tank is charged for it)
@@ -488,6 +482,17 @@ class StratifiedHeatStorageController(BasicProsumerController):
             t_required_in_c = max(t_required_in_c, float(t_charge_target_c))
 
         self._resolve_ports(prosumer, t_required_in_c, t_demand_in_c, t_demand_out_c)
+
+        # Share of the demand the bypass has to serve: all of it, unless a forced
+        # discharge already carries part of the demand energy from the top layer.
+        mdot_bypass_demand_kg_per_s = mdot_demand_kg_per_s
+        if not np.isnan(mdot_discharge_setpoint_kg_per_s):
+            delta_t_discharge_c = self._layer_temps_c[self._ports[2]] - t_demand_in_c
+            e_demand_kgk = mdot_demand_kg_per_s * (t_demand_out_c - t_demand_in_c)
+            if delta_t_discharge_c > 0.5 and e_demand_kgk > 0:
+                e_residual_kgk = max(0.0, e_demand_kgk - mdot_discharge_setpoint_kg_per_s * delta_t_discharge_c)
+                mdot_bypass_demand_kg_per_s = mdot_demand_kg_per_s * e_residual_kgk / e_demand_kgk
+
         # TODO: Is the return temp the bottom layer temp or the responders' t_return ?
         t_charge_out_c = self._t_charge_out
 
@@ -538,8 +543,8 @@ class StratifiedHeatStorageController(BasicProsumerController):
 
         if not np.isnan(self.t_previous_out_charge_c):
             if not np.isnan(mdot_charge_setpoint_kg_per_s):
-                # A forced charge is not renegotiated from the fed-back return temperature
-                # (feat/shs-forced-setpoints): keep the forward request built around the setpoint -- unless
+                # A forced charge is not renegotiated from the fed-back return temperature:
+                # keep the forward request built around the setpoint -- unless
                 # the source delivered less (it is capped): the return then comes from the mass it delivered,
                 # anchored on its energy, and never more than the setpoint asked.
                 if not self.mdot_previous_in_kg_per_s < mdot_required_kg_per_s - 1e-9:
@@ -731,7 +736,7 @@ class StratifiedHeatStorageController(BasicProsumerController):
         # initiator is off (e.g. HP_ON=0 from the optimiser). A NaN here
         # signals "no flow contract", not "unknown value": physically the
         # side carries no enthalpy and the temperature is irrelevant. Treat
-        # as zero so the bypass branch and the TVD solver downstream see
+        # as zero so the bypass branch and the layer solver downstream see
         # clean values. The ``0 * NaN == NaN`` propagation in IEEE 754 would
         # otherwise corrupt every layer of ``_layer_temps_c`` within a single
         # sub-step. See ``tests/integrations/test_shs_nan_propagation.py``.
@@ -887,16 +892,6 @@ class StratifiedHeatStorageController(BasicProsumerController):
             mdot_received_kg_per_s, mdot_demand_kg_per_s,
             t_received_in_c, t_demand_out_c, t_demand_in_c, t_discharge_out_c)
 
-        # FixMe: the feature of loading at intermediate layer is not working anymore with the TVD scheme
-        height_charge_in_m = self._get_element_param(prosumer, 'height_charge_in_m')
-        height_charge_out_m = self._get_element_param(prosumer, 'height_charge_out_m')
-        height_discharge_out_m = self._get_element_param(prosumer, 'height_discharge_out_m')
-        height_discharge_in_m = self._get_element_param(prosumer, 'height_discharge_in_m')
-        layer_charge_in = height_charge_in_m / self.H_m * self.N_l if not np.isnan(height_charge_in_m) else None
-        layer_charge_out = height_charge_out_m / self.H_m * self.N_l if not np.isnan(height_charge_out_m) else None
-        layer_discharge_out = height_discharge_out_m / self.H_m * self.N_l if not np.isnan(height_discharge_out_m) else None
-        layer_discharge_in = height_discharge_in_m / self.H_m * self.N_l if not np.isnan(height_discharge_in_m) else None
-
         cp_discharge_j_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + np.mean(self._layer_temps_c))
         rho_kg_per_m3 = self.fluid.get_density(CELSIUS_TO_K + np.mean(self._layer_temps_c))
         t_ext_c = self._get_element_param(prosumer, 't_ext_c')
@@ -910,7 +905,7 @@ class StratifiedHeatStorageController(BasicProsumerController):
         # are derived above from the (now NaN-cleaned) received/demand values, so
         # they should already be finite. Defend against a future refactor of the
         # bypass arithmetic introducing a fresh NaN path -- a NaN mdot reaching
-        # the @njit TVD solver would corrupt every layer silently.
+        # the @njit layer solver would corrupt every layer silently.
         if np.isnan(mdot_charge_kg_per_s):
             mdot_charge_kg_per_s = 0.0
         if np.isnan(mdot_discharge_kg_per_s):
@@ -918,7 +913,7 @@ class StratifiedHeatStorageController(BasicProsumerController):
 
         # A charge larger than what fills the tank within the step would pass through and return hot: with a
         # demand downstream, the excess goes to it instead (over-serving it, like the full-tank bypass)
-        if mdot_demand_kg_per_s > 0 and np.isnan(self._get_setpoint(prosumer, 'mdot_charge_setpoint_kg_per_s')):
+        if mdot_demand_kg_per_s > 0 and np.isnan(_setpoint(self, 'mdot_charge_setpoint_kg_per_s')):
             mdot_fill_kg_per_s = self._charge_mdot_to_fill(t_received_in_c)
             if mdot_charge_kg_per_s > mdot_fill_kg_per_s:
                 mdot_bypass_kg_per_s += mdot_charge_kg_per_s - mdot_fill_kg_per_s
@@ -932,7 +927,6 @@ class StratifiedHeatStorageController(BasicProsumerController):
         if mdot_charge_kg_per_s > 0 and t_charge_out_c >= t_received_in_c:
             # A charge no warmer than the water it would push out only cools the tank (a top-entering
             # stream colder than the stratification): it passes by, back to the source, without exchange.
-            # ToDo: enter at the layer of its own temperature (charge inlet height)
             mdot_charge_tank_kg_per_s = 0.0
             t_charge_out_c = t_received_in_c
         if mdot_discharge_kg_per_s > 0:
@@ -962,13 +956,10 @@ class StratifiedHeatStorageController(BasicProsumerController):
         cp_discharge_j_per_kgk = float(self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_discharge_out_c + t_demand_in_c) / 2))
         q_discharge_kw = mdot_discharge_kg_per_s * cp_discharge_j_per_kgk * (t_discharge_out_c - t_demand_in_c) / 1e3
 
-        # Stored: every layer against the initial state (it used to count only the layers above
-        # min_useful_temp_c, so a tank a few mK under that threshold reported 0 kWh while holding hundreds).
+        # Stored: every layer against the initial state.
         # Usable: the layers the demand can still draw (see _residual_discharge_mdot), above its return.
         e_stored_kwh = self._get_stored_energy_kwh(-np.inf)
-        min_useful_temp_c = self._get_element_param(prosumer, 'min_useful_temp_c')
-        if min_useful_temp_c is None or np.isnan(min_useful_temp_c):
-            min_useful_temp_c = t_demand_in_c + 1.0
+        min_useful_temp_c = self._min_useful_temp_c(prosumer, t_demand_in_c)
         temps_c = np.asarray(self._layer_temps_c, dtype=float)
         usable = (temps_c >= min_useful_temp_c - MIN_USEFUL_MARGIN_K) & (temps_c > t_demand_in_c)
         e_usable_kwh = float(np.sum((self._layer_masses_kg() * np.asarray(self.fluid.get_heat_capacity(CELSIUS_TO_K + temps_c))
@@ -1177,7 +1168,7 @@ class StratifiedHeatStorageController(BasicProsumerController):
             # If the actual output temperature is the same as the promised one, the storage is correctly applied.
             # Also break out when the reapply loop has stagnated -- see comment above. Then the return differs from
             # the promise the sources booked against: say so (EnergyLeakWarning) rather than lose it silently.
-            self._check_return_contract(prosumer, t_received_out_c, mdot_received_kg_per_s,
+            self._check_return_contract(t_received_out_c, mdot_received_kg_per_s,
                                         float(self.fluid.get_heat_capacity(
                                             CELSIUS_TO_K + (t_received_out_c + self.t_keep_return_c) / 2)) / 1e3)
             self.finalize(prosumer, result, result_fluid_mix)

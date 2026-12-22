@@ -295,7 +295,8 @@ The reverse calculation applies the symmetric rule (:math:`\dot{m}_2 = 0 \Righta
 
 **Several downstream responders.** The secondary mass flow is distributed in merit order. If the exchanger
 cannot deliver the whole requested mass flow, the secondary return temperature is recomputed as the
-mass-flow-weighted mean of the responders' return temperatures and, if it moved by more than 1 K, the
+mass-flow-weighted mean of the responders' return temperatures and, if it moved by more than
+``TEMPERATURE_CONVERGENCE_THRESHOLD_C`` (0.01 K), the
 calculation is rerun with the new return (at most ``MAX_RERUN`` = 20 times). If the delivered mass flow
 exceeds the requested one, the surplus is spread evenly over the responders.
 
