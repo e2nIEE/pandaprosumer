@@ -1247,5 +1247,5 @@ def create_battery_storage(
         self_discharge_per_hour=self_discharge_per_hour,
         in_service=in_service,
     )
-    _set_entries(prosumer, "battery_storage", index, **entries, **kwargs)
+    _set_entries(prosumer, "battery_storage", index, entries={**entries, **kwargs})
     return int(index)
