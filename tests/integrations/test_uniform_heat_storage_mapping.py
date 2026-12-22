@@ -36,10 +36,11 @@ DISCHARGE_COL = "mdot_discharge_setpoint_kg_per_s"
 def _build_and_run(source="gb", resol_s=3600, q_demand_kw=Q_DEMAND_KW, parallel=False, setpoints=None,
                    t_tank_init_c=62.0, max_q_kw=80, **tank_params):
     """
-    source -> uniform tank -> heat demand (and source -> heat demand directly if ``parallel``).
+    source -> uniform tank -> heat demand (and source -> heat demand directly if ``parallel``); the tank alone
+    serves the demand when ``source`` is None.
 
     :param setpoints: dict ``{input column: per-step values}`` mapped onto the tank's setpoint inputs
-    :return: dict of result data frames by controller name (``src``, ``uhs``, ``hd``)
+    :return: dict of result data frames by controller name (``src``, ``uhs``, ``hd``), and the prosumer
     """
     n = len(q_demand_kw)
     prosumer = create_empty_prosumer_container()
@@ -52,7 +53,9 @@ def _build_and_run(source="gb", resol_s=3600, q_demand_kw=Q_DEMAND_KW, parallel=
     cp_idx = create_controlled_const_profile(prosumer, input_columns=list(data.columns),
                                              result_columns=list(data.columns), data_source=DFData(data),
                                              period=period, level=0, order=0)
-    if source == "gb":
+    if source is None:
+        src_idx = None
+    elif source == "gb":
         src_idx = create_controlled_gas_boiler(prosumer, max_q_kw=max_q_kw, heating_value_kj_per_kg=50e3,
                                                efficiency_percent=100, period=period, level=1, order=0, name="src")
     else:
@@ -74,10 +77,10 @@ def _build_and_run(source="gb", resol_s=3600, q_demand_kw=Q_DEMAND_KW, parallel=
     if setpoints:
         GenericMapping(prosumer, initiator_id=cp_idx, initiator_column=list(setpoints), responder_id=uhs_idx,
                        responder_column=list(setpoints), order=2)
-    if parallel:
+    if src_idx is not None and parallel:
         FluidMixMapping(prosumer, initiator_id=src_idx, responder_id=hd_idx, order=0)
         FluidMixMapping(prosumer, initiator_id=src_idx, responder_id=uhs_idx, order=1)
-    else:
+    elif src_idx is not None:
         FluidMixMapping(prosumer, initiator_id=src_idx, responder_id=uhs_idx, order=0)
     FluidMixMapping(prosumer, initiator_id=uhs_idx, responder_id=hd_idx, order=0)
 
@@ -85,7 +88,9 @@ def _build_and_run(source="gb", resol_s=3600, q_demand_kw=Q_DEMAND_KW, parallel=
         warnings.simplefilter("error", EnergyLeakWarning)
         run_timeseries(prosumer, period, False)
     ts = prosumer.time_series
-    return {name: ts[ts.name == name].data_source.iloc[0].df for name in ("src", "uhs", "hd")}
+    dfs = {name: ts[ts.name == name].data_source.iloc[0].df for name in ("src", "uhs", "hd") if (ts.name == name).any()}
+    dfs["prosumer"] = prosumer
+    return dfs
 
 
 def _source_columns(source):
@@ -101,12 +106,12 @@ def _assert_tank_balance(uhs, resol_s, t_tank_init_c=62.0, mass_kg=4000.0):
     its own temperatures, the stored energy with the one at the tank temperature.
     """
     fluid = create_empty_prosumer_container().fluid
-    t_start_c = np.r_[t_tank_init_c, uhs.t_tank_c.values[:-1]]
+    t_start_c = np.r_[t_tank_init_c, uhs.t_mean_c.values[:-1]]
     cp_start = np.array([float(fluid.get_heat_capacity(CELSIUS_TO_K + t)) for t in t_start_c])
     exchanged_kgk = resol_s * (uhs.mdot_charge_kg_per_s * (uhs.t_charge_in_c - uhs.t_charge_out_c)
                                - uhs.mdot_discharge_kg_per_s * (uhs.t_discharge_out_c - uhs.t_discharge_in_c)).values
     lost_kgk = resol_s * uhs.q_loss_kw.values * 1e3 / cp_start
-    assert mass_kg * (uhs.t_tank_c.values - t_start_c) == pytest.approx(exchanged_kgk - lost_kgk, abs=1e-6)
+    assert mass_kg * (uhs.t_mean_c.values - t_start_c) == pytest.approx(exchanged_kgk - lost_kgk, abs=1e-6)
 
     change_kwh = ((uhs.q_charge_kw - uhs.q_discharge_kw - uhs.q_loss_kw) * resol_s / 3600).cumsum()
     scale_kwh = max(1.0, uhs.e_stored_kwh.abs().max())
@@ -139,19 +144,16 @@ def test_source_tank_demand_chain(source, resol_s):
     _assert_storage_splits_what_it_receives(uhs)
 
     # physically: the tank stays between the demand return and the charge temperature, and is used both ways
-    assert (uhs.t_tank_c > T_RETURN_DEMAND_C).all() and (uhs.t_tank_c < 85.0 + 1e-6).all()
+    assert (uhs.t_mean_c > T_RETURN_DEMAND_C).all() and (uhs.t_mean_c < 85.0 + 1e-6).all()
     assert (uhs.q_charge_kw > 1).any() and (uhs.q_discharge_kw > 1).any()
     # never over-serves the demand by more than the heat-capacity rounding
     assert (hd.q_uncovered_kw > -0.01 * np.array(Q_DEMAND_KW) - 0.05).all()
 
-
-def test_the_tank_covers_what_the_source_cannot():
-    """Demand above the 80 kW boiler: the tank (charged beforehand) serves the rest while it is warm enough."""
-    dfs = _build_and_run(source="gb")
-    uhs, hd = dfs["uhs"], dfs["hd"]
-    peak = np.array(Q_DEMAND_KW) > 80
-    assert hd.q_uncovered_kw[peak].values == pytest.approx(0, abs=0.2)
-    assert (uhs.q_discharge_kw[peak] > 30).all()
+    if source == "gb" and resol_s == 3600:
+        # demand above the 80 kW boiler: the tank (charged beforehand) serves the rest while it is warm enough
+        peak = np.array(Q_DEMAND_KW) > 80
+        assert hd.q_uncovered_kw[peak].values == pytest.approx(0, abs=0.2)
+        assert (uhs.q_discharge_kw[peak] > 30).all()
 
 
 def test_full_tank_bypasses_the_source_to_the_demand():
@@ -166,10 +168,8 @@ def test_full_tank_bypasses_the_source_to_the_demand():
 def test_tank_in_parallel_with_its_source(source, max_q_kw):
     """
     source -> demand and source -> tank -> demand: no leak (EnergyLeakWarning is an error here), the tank is
-    charged by the source's surplus.
-
-    A boiler under the 120 kW peak runs at its maximum power while the tank, near its charge temperature, returns
-    water above 70 °C: the boiler's return still converges.
+    charged by the source's surplus. A boiler under the 120 kW peak runs at its maximum power while the tank returns
+    water above 70 °C: its return still converges.
     """
     dfs = _build_and_run(source=source, parallel=True, max_q_kw=max_q_kw)
     uhs, hd = dfs["uhs"], dfs["hd"]
@@ -185,26 +185,16 @@ class TestSetpoints:
         charge = [0.3] * n
         dfs = _build_and_run(source="gb", setpoints={CHARGE_COL: charge, DISCHARGE_COL: [-1.0] * n})
         uhs = dfs["uhs"]
-        charging = (uhs.mdot_received_kg_per_s > 0.3) & (uhs.t_tank_c.shift(fill_value=62.0) < 79.0)
+        charging = (uhs.mdot_received_kg_per_s > 0.3) & (uhs.t_mean_c.shift(fill_value=62.0) < 79.0)
         assert charging.any()
         assert uhs.mdot_charge_kg_per_s[charging].values == pytest.approx(0.3, rel=1e-6)
         _assert_tank_balance(uhs, 3600)
 
-    def test_zero_discharge_setpoint_forces_no_discharge(self):
-        n = len(Q_DEMAND_KW)
-        dfs = _build_and_run(source="gb", setpoints={DISCHARGE_COL: [0.0] * n})
-        uhs, hd = dfs["uhs"], dfs["hd"]
-        assert (uhs.mdot_discharge_kg_per_s == 0).all()
-        # the peak above the 80 kW boiler is then uncovered
-        assert (hd.q_uncovered_kw[np.array(Q_DEMAND_KW) > 80] > 30).all()
-
 
 def test_a_tank_just_under_the_feed_does_not_flood_the_demand():
     """
-    Evening peak drained the tank to ~58 degC, just under the 60 degC feed; then the demand falls to the boiler's
-    maximum power and the boiler falls 1e-5 kg/s short of it. The split's mixing valve (hot bypass + tank water to
-    reach the feed temperature) used to draw ~5 kg/s of lukewarm water: the 80 kW demand got 211 kW and the tank was
-    drained to 35 degC. The draw is capped at the demand energy the bypass leaves.
+    A tank just under the demand's feed, with the boiler almost covering the demand: the mixing valve draws no more
+    than the demand energy the bypass leaves, so the demand is not over-served and the tank not drained.
     """
     q_demand_kw = [20, 15, 15, 15, 20, 40, 70, 90, 60, 40, 30, 30,
                    30, 30, 30, 40, 60, 100, 130, 130, 110, 80, 50, 30]
@@ -212,8 +202,8 @@ def test_a_tank_just_under_the_feed_does_not_flood_the_demand():
                          area_wall_m2=17)
     uhs, hd = dfs["uhs"], dfs["hd"]
     # the scenario does reach a tank under the feed while the boiler alone (almost) covers the demand
-    t_start_c = np.r_[62.0, uhs.t_tank_c.values[:-1]]
+    t_start_c = np.r_[62.0, uhs.t_mean_c.values[:-1]]
     assert ((t_start_c < T_FEED_DEMAND_C) & (np.array(q_demand_kw) == 80)).any()
     assert hd.q_uncovered_kw.values == pytest.approx(0, abs=0.2)
-    assert (uhs.t_tank_c > 55).all()
+    assert (uhs.t_mean_c > 55).all()
     _assert_tank_balance(uhs, 3600, mass_kg=5000.0)

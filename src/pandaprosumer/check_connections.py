@@ -1,47 +1,26 @@
 """
-Structural validation of the controller/mapping graph of a prosumer.
-
-These checks run once, before a time series simulation starts, so that an
-ill-connected network fails immediately with an explicit, actionable message
-instead of crashing deep inside the control loop with an opaque ``KeyError``
-or ``IndexError`` (e.g. a controller that needs an initiator or a responder
-but doesn't have one).
+Structural checks of the controller/mapping graph of a prosumer, run once before a time series simulation so that
+an ill-connected network fails with a clear message instead of an opaque error inside the control loop.
 """
 
 from warnings import warn
-import logging as pplog
-
-logger = pplog.getLogger(__name__)
 
 
 class OrphanedControllerWarning(UserWarning):
     """
-    Raised when a controller takes part in a network that has mappings, yet is
-    itself referenced by no mapping (neither as an initiator nor as a
-    responder). Such a controller can neither receive inputs from nor deliver
-    its results to any other controller, which is almost always a wiring
-    mistake.
-
-    Filter with ``warnings.simplefilter("ignore", OrphanedControllerWarning)``
-    if a standalone controller is intentional.
+    Warned when a controller of a network with mappings is used by no mapping, neither as initiator nor as
+    responder. Filter it with ``warnings.simplefilter("ignore", OrphanedControllerWarning)`` if this is intentional.
     """
-    pass
 
 
-# Controllers that are not expected to be wired to other controllers and so
-# should never be flagged as orphaned. ``const_profile_control`` only feeds
-# time-series data into the network and may legitimately stand alone.
+# Controllers that may stand alone (a const profile only feeds time-series data)
 _ORPHAN_EXEMPT_CLASSES = ("const_profile_control",)
 
 
 def _controller_label(net, idx):
-    """Return a human-readable ``#idx ('name')`` label for a controller index."""
-    try:
-        obj = net.controller.loc[idx, "object"]
-        name = getattr(obj, "name", None)
-        return f"#{idx} ('{name}')" if name else f"#{idx}"
-    except (KeyError, AttributeError):
-        return f"#{idx}"
+    """Return a ``#idx ('name')`` label for a controller index."""
+    name = getattr(net.controller.loc[idx, "object"], "name", None)
+    return f"#{idx} ('{name}')" if name else f"#{idx}"
 
 
 def _existing_controllers_hint(net):
@@ -62,8 +41,6 @@ def check_controller_connections(container):
         controller index that does not exist in the relevant network.
     """
     if not hasattr(container, "mapping") or len(container.mapping) == 0:
-        # No mapping at all (e.g. a single-controller setup): nothing to wire,
-        # nothing to check.
         return
     if not hasattr(container, "controller") or len(container.controller) == 0:
         return
@@ -81,9 +58,7 @@ def check_controller_connections(container):
         responder_net = getattr(mapping_obj, "responder_net", container)
 
         referenced.add(initiator_id)
-        # Only count the responder as "connected within this container" when it
-        # lives in the same network; cross-network responders belong to another
-        # container and shouldn't suppress an orphan warning here.
+        # A responder in another container is not a controller of this one
         if responder_net is container:
             referenced.add(responder_id)
 
@@ -99,15 +74,9 @@ def check_controller_connections(container):
             )
 
     if errors:
-        raise ValueError(
-            f"Invalid controller mapping(s) in prosumer '{container_name}': a mapping "
-            f"references a controller that does not exist. This usually means the "
-            f"mapping was created with a wrong controller index, or the controller it "
-            f"points to was never created.\n" + "\n".join(errors)
-        )
+        raise ValueError(f"Invalid controller mapping(s) in prosumer '{container_name}', "
+                         f"a mapping references a controller that does not exist:\n" + "\n".join(errors))
 
-    # Warn about controllers that are part of a mapped network but are wired to
-    # nothing: they can neither be fed by an initiator nor deliver to a responder.
     for idx in container.controller.index:
         ctrl = container.controller.loc[idx, "object"]
         if idx in referenced:
@@ -116,12 +85,6 @@ def check_controller_connections(container):
             continue
         if hasattr(ctrl, "is_supervisor") and ctrl.is_supervisor():
             continue
-        warn(
-            f"Controller {_controller_label(container, idx)} in prosumer "
-            f"'{container_name}' is not connected to any other controller: no mapping "
-            f"uses it as an initiator or a responder. It will neither receive inputs "
-            f"from nor deliver its results to another controller. Add a mapping "
-            f"(create_..._mapping) if this controller is meant to be connected.",
-            OrphanedControllerWarning,
-            stacklevel=2,
-        )
+        warn(f"Controller {_controller_label(container, idx)} in prosumer '{container_name}' is not connected "
+             f"to any other controller: no mapping uses it as an initiator or a responder.",
+             OrphanedControllerWarning, stacklevel=2)

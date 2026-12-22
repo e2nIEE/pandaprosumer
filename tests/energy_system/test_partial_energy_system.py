@@ -8,7 +8,6 @@ The energy-system runner must handle both partial cases instead of raising
 
 import numpy as np
 import pandas as pd
-import pandapipes
 import pytest
 from pandapower.control.run_control import ControllerNotConverged
 
@@ -29,6 +28,7 @@ from pandaprosumer.energy_system import (
 from pandaprosumer.energy_system.timeseries.run_time_series_energy_system import (
     run_timeseries as run_time_series_system,
 )
+from tests.energy_system.test_network_coupling import _create_pipes_network
 
 
 RESOL_S = 3600
@@ -41,7 +41,8 @@ def _period_end():
 
 
 def _self_contained_prosumer(name="prosumer_hp"):
-    """A const-profile -> heat-pump -> heat-demand prosumer that runs standalone (no coupling)."""
+    """A const-profile -> heat-pump -> heat-demand prosumer that runs standalone (setup of
+    test_1heatpump_1heatdemand_mapping.py)."""
     prosumer = create_empty_prosumer_container(name=name)
     data = pd.DataFrame(
         {
@@ -75,21 +76,6 @@ def _self_contained_prosumer(name="prosumer_hp"):
     return prosumer
 
 
-def _pipes_network():
-    net = pandapipes.create_empty_network(fluid="water", name="net_pipes")
-    t_amb_k = 293
-    pandapipes.set_user_pf_options(net, ambient_temperature=t_amb_k, mode="bidirectional")
-    j0 = pandapipes.create_junction(net, pn_bar=10, tfluid_k=350, geodata=(0, 1))
-    j1 = pandapipes.create_junction(net, pn_bar=10, tfluid_k=350, geodata=(2, 1))
-    j2 = pandapipes.create_junction(net, pn_bar=10, tfluid_k=350, geodata=(2, 0))
-    j3 = pandapipes.create_junction(net, pn_bar=10, tfluid_k=350, geodata=(0, 0))
-    pandapipes.create_pipes_from_parameters(net, from_junctions=[j0, j2], to_junctions=[j1, j3],
-                                            length_km=0.1, diameter_m=0.05, u_w_per_m2k=10, text_k=t_amb_k)
-    pandapipes.create_circ_pump_const_pressure(net, j3, j0, p_flow_bar=10, plift_bar=5, t_flow_k=350)
-    pandapipes.create_heat_consumer(net, from_junction=j1, to_junction=j2, qext_w=100e3, controlled_mdot_kg_per_s=3)
-    return net
-
-
 def _energy_system_with_period(name):
     energy_system = create_empty_energy_system(name=name)
     create_period(energy_system, RESOL_S, START, _period_end(), timezone="utc", name="default")
@@ -111,11 +97,7 @@ class TestProsumerOnlyEnergySystem:
         assert (hp_res.p_comp_kw > 0).any()
 
     def test_prosumer_failure_still_raises(self):
-        """A prosumer that never converges must still fail the run, not be masked as converged.
-
-        The no-net convergence shortcut only makes the *network* flag vacuously True; prosumer
-        controller convergence must still be enforced (ControllerNotConverged on max_iter).
-        """
+        """A prosumer controller that never converges still fails a run without net."""
         prosumer = _self_contained_prosumer()
         energy_system = _energy_system_with_period("prosumer_fail")
         add_pandaprosumer_to_energy_system(energy_system, prosumer, pandaprosumer_name=prosumer.name)
@@ -131,12 +113,12 @@ class TestProsumerOnlyEnergySystem:
 class TestNetsOnlyEnergySystem:
     def test_nets_only_runs(self):
         """An energy system with a net but no prosumer runs the network time series to completion."""
-        net = _pipes_network()
+        net = _create_pipes_network()
         energy_system = _energy_system_with_period("nets_only")
         add_net_to_energy_system(energy_system, net, net_name=net.name)
 
         run_time_series_system(energy_system, period_index=0, continue_on_divergence=False,
                                verbose=False, transient=True, dt=RESOL_S)
 
-        # the net's result table for the last computed step should be populated
-        assert len(net.res_junction) > 0
+        assert net.converged
+        assert net.res_junction.t_k.notna().all()

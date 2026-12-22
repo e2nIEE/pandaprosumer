@@ -42,13 +42,10 @@ Implementation Details**
 
 **Methods and Functionalities**
 
-- **_add_mapping(initiator_controller, responder_controller, initiator_column, responder_column)**
-    - Adds the values from the initiator controller's result column to the responder controller's input column.
+- **_apply_mapping(mapping, initiator_controller, responder_controller, initiator_column, responder_column, conversion_function, sign)**
+    - Adds (``sign=1``, operation "add") or subtracts (``sign=-1``, operation "subtract") the values from the initiator controller's result column to the responder controller's input column.
     - Replaces NaN values with zero before applying the operation.
-
-- **_subtract_mapping(initiator_controller, responder_controller, initiator_column, responder_column)**
-    - Subtracts the values from the initiator controller's result column from the responder controller's input column.
-    - Uses similar handling for NaN values as in `_add_mapping`.
+    - A mapping re-fired within the same time step (reapply loop) replaces its previous contribution instead of adding it again; distinct mappings still sum.
 
 - **GenericMapping** sets the argument ``no_chain=True`` by default. The `no_chain` attribute is a key flag that defines whether a mapping participates in controller chaining.
 

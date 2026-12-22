@@ -110,28 +110,12 @@ The model also supports additional constraints:
   level, regardless of the ``allow_stop`` setting. When the calculated power would be below ``min_p_kw``,
   the boiler operates at ``min_p_kw``. The ``allow_stop`` parameter only affects whether the boiler can
   shut down completely when there is zero demand - if ``allow_stop=False``, the boiler will operate at
-  ``min_p_kw`` even with zero demand. Without any demand (no mass flow and no temperature difference requested),
-  the power is carried with the temperature difference of the previous time step.
+  ``min_p_kw`` even with zero demand.
 
 .. _electric_boiler_min_on_off_time:
 
 Minimum Running and Stop Times
 ------------------------------
 
-``min_on_time_s`` and ``min_off_time_s`` prevent the boiler from cycling. The boiler is running at a time
-step if it delivers heat (:math:`Q > 0`) and stopped otherwise.
-
-- **Minimum running time**: if the boiler started at time step :math:`t_\text{start}`, it cannot stop at
-  a time step :math:`t` such that :math:`t - t_\text{start} < \text{min\_on\_time\_s}`. When the demand
-  drops to zero in this window, the boiler keeps running at ``min_p_kw``, as with ``allow_stop=False``.
-- **Minimum stop time**: if the boiler stopped at time step :math:`t_\text{stop}`, it cannot restart at a
-  time step :math:`t` such that :math:`t - t_\text{stop} < \text{min\_off\_time\_s}`. In this window
-  the boiler delivers no heat, no mass flow and consumes no electricity, whatever the demand.
-
-With hourly time steps and ``min_on_time_s = min_off_time_s = 6 * 3600``, a boiler started at 08:00 runs at
-least until 13:00 included and may stop at 14:00; a boiler stopped at 14:00 stays off at least until 19:00
-included and may restart at 20:00.
-
-The state of the first time step of a run is assumed to have lasted long enough: only a start or a stop
-during the run locks the boiler. The history is reset at the start of each ``run_timeseries``.
-
+``min_on_time_s`` and ``min_off_time_s`` work as for the gas boiler (see :ref:`gas_boiler_min_on_off_time`):
+a boiler held on runs at ``min_p_kw``; a boiler held off also consumes no electricity.

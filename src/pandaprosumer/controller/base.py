@@ -7,9 +7,15 @@ import logging as pplog
 import numpy as np
 
 from .mapped import MappedController
+from ..constants import CELSIUS_TO_K, TEMPERATURE_NOISE_K
 from ..mapping import FluidMixMapping
 
 logger = pplog.getLogger(__name__)
+
+
+def clamp_temperature_noise(t_out_c, t_in_c):
+    """Return ``t_in_c`` when ``t_out_c`` is below it by floating-point noise only (nothing to heat)."""
+    return t_in_c if t_in_c - TEMPERATURE_NOISE_K <= t_out_c < t_in_c else t_out_c
 
 
 class BasicProsumerController(MappedController):
@@ -141,7 +147,7 @@ class BasicProsumerController(MappedController):
         for responder in responders:
             same_container = False
             for _, controller_row in prosumer.controller.iterrows():
-                if controller_row.object == responder:
+                if controller_row.object is responder:
                     same_container = True
             if same_container:
                 tfeed_i, treturn_i, mdot_i = responder.t_m_to_receive(prosumer)
@@ -151,7 +157,7 @@ class BasicProsumerController(MappedController):
                     if found_container:
                         break
                     for _, controller_row in mapping_row.object.responder_net.controller.iterrows():
-                        if controller_row.object == responder:
+                        if controller_row.object is responder:
                             found_container = True
                             container = mapping_row.object.responder_net
                             tfeed_i, treturn_i, mdot_i = responder.t_m_to_receive(container)
@@ -268,3 +274,15 @@ class BasicProsumerController(MappedController):
     def is_supervisor(self):
         """Return True if this controller is a Supervisor instance (overridden by Supervisor)."""
         return False
+
+    def _t_out_carrying_c(self, q_kw, mdot_kg_per_s, t_in_c, cp_fluid_kj_per_kgk):
+        """
+        Outlet temperature at which ``mdot_kg_per_s`` heated from ``t_in_c`` carries exactly ``q_kw``, with the
+        fluid's cp re-evaluated at the mean temperature.
+
+        :return: (t_out_c, cp_fluid_kj_per_kgk at the mean temperature)
+        """
+        for _ in range(5):
+            t_out_c = t_in_c + q_kw / (cp_fluid_kj_per_kgk * mdot_kg_per_s)
+            cp_fluid_kj_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_out_c + t_in_c) / 2) / 1000
+        return t_out_c, cp_fluid_kj_per_kgk

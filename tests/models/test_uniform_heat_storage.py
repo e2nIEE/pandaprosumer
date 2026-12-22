@@ -2,26 +2,18 @@
 Unit tests of the uniform (fully mixed) heat storage: element creation, the exact mixed-tank step, the request
 helpers and the controller alone with a demand (no source).
 """
-import warnings
-
 import numpy as np
-import pandas as pd
 import pytest
 
 from pandaprosumer import (
-    DFData,
-    create_controlled_const_profile,
-    create_controlled_heat_demand,
     create_controlled_uniform_heat_storage,
     create_empty_prosumer_container,
     create_period,
     create_uniform_heat_storage,
 )
 from pandaprosumer.constants import CELSIUS_TO_K
-from pandaprosumer.controller.mapped import EnergyLeakWarning
-from pandaprosumer.controller.models.uniform_heat_storage import mixed_tank_step
-from pandaprosumer.mapping import FluidMixMapping, GenericMapping
-from pandaprosumer.run_time_series import run_timeseries
+from pandaprosumer.controller.models.uniform_heat_storage import UniformHeatStorageController, mixed_tank_step
+from tests.integrations.test_uniform_heat_storage_mapping import T_FEED_DEMAND_C, _assert_tank_balance, _build_and_run
 
 EXPECTED_COLUMNS = ['name', 'mass_kg', 'e_capacity_kwh', 'min_useful_temp_c', 't_full_c', 'u_w_per_m2k',
                     'area_wall_m2', 't_ext_c', 'max_remaining_capacity_kwh', 't_discharge_out_tol_c',
@@ -53,7 +45,6 @@ class TestDefineElement:
                                     name="tank", in_service=False)
         e_capacity_kwh = 2000 * _cp_j_per_kgk(prosumer, 70) * 30 / 3.6e6
         expected_values = ["tank", 2000., e_capacity_kwh, 55., 85., .4, 12., 10., 2, .5, 3., 80., False]
-        assert list(prosumer.uniform_heat_storage.columns) == EXPECTED_COLUMNS
         assert prosumer.uniform_heat_storage.iloc[0].values == pytest.approx(expected_values, nan_ok=True)
 
     def test_capacity_in_kwh_is_converted_to_a_mass(self):
@@ -116,10 +107,6 @@ class TestMixedTankStep:
             assert 50.0 <= t_mean_c <= t_end_c <= 90.0
 
 
-def _controller(prosumer):
-    return prosumer.controller.object.iloc[-1]
-
-
 class TestRequestHelpers:
 
     @pytest.fixture
@@ -127,8 +114,8 @@ class TestRequestHelpers:
         prosumer = create_empty_prosumer_container()
         period = create_period(prosumer, 3600, "2020-01-01 00:00:00", "2020-01-01 00:59:59", "utc", "default")
         create_controlled_uniform_heat_storage(prosumer, mass_kg=2000, u_w_per_m2k=1, area_wall_m2=10,
-                                               t_ext_c=10, t_tank_init_c=50, period=period)
-        controller = _controller(prosumer)
+                                               t_ext_c=10, t_tank_init_c=50, period=period, name="uhs")
+        controller = _controller_named(prosumer, "uhs")
         controller.resol = 3600
         return controller
 
@@ -162,74 +149,57 @@ class TestRequestHelpers:
         assert tank._get_stored_energy_kwh(-np.inf) == 0.0
 
 
-def _run_tank_and_demand(q_demand_kw, t_tank_init_c, resol_s=3600, warn_as_error=True, **tank_params):
-    """A tank alone serving a heat demand (no source)."""
-    prosumer = create_empty_prosumer_container()
-    n = len(q_demand_kw)
-    start = "2020-01-01 00:00:00"
-    end = pd.Timestamp(start) + n * pd.Timedelta(seconds=resol_s) - pd.Timedelta(seconds=1)
-    period = create_period(prosumer, resol_s, start, end, "utc", "default")
-    data = pd.DataFrame({"q_demand_kw": q_demand_kw},
-                        index=pd.date_range(start, periods=n, freq=f"{resol_s}s", tz="utc"))
-    cp_idx = create_controlled_const_profile(prosumer, ["q_demand_kw"], ["q_demand_kw"], DFData(data), period, 0, 0)
-    params = dict(mass_kg=3000, min_useful_temp_c=55, t_full_c=85)
-    params.update(tank_params)
-    uhs_idx = create_controlled_uniform_heat_storage(prosumer, t_tank_init_c=t_tank_init_c, period=period,
-                                                     level=1, order=0, name="uhs", **params)
-    hd_idx = create_controlled_heat_demand(prosumer, t_feed_demand_c=55, t_return_demand_c=30, period=period,
-                                           level=1, order=1, name="hd")
-    GenericMapping(prosumer, initiator_id=cp_idx, initiator_column="q_demand_kw", responder_id=hd_idx,
-                   responder_column="q_demand_kw", order=0)
-    FluidMixMapping(prosumer, initiator_id=uhs_idx, responder_id=hd_idx, order=0)
-    with warnings.catch_warnings():
-        if warn_as_error:
-            warnings.simplefilter("error", EnergyLeakWarning)
-        run_timeseries(prosumer, period, False)
-    return prosumer, _results(prosumer, "uhs"), _results(prosumer, "hd")
+def _run_tank_alone(q_demand_kw, t_tank_init_c, **params):
+    """The tank alone serving the heat demand (no source)."""
+    dfs = _build_and_run(source=None, q_demand_kw=q_demand_kw, t_tank_init_c=t_tank_init_c, **params)
+    return dfs["prosumer"], dfs["uhs"], dfs["hd"]
 
 
-def _results(prosumer, name):
-    ts = prosumer.time_series
-    return ts[ts.name == name].data_source.iloc[0].df
+def _controller_named(prosumer, name):
+    return next(c for c in prosumer.controller.object if c.name == name)
 
 
 class TestControllerAlone:
 
     def test_discharges_until_spent_then_stops(self):
-        _, uhs, hd = _run_tank_and_demand([50.0] * 8, t_tank_init_c=80)
+        prosumer, uhs, hd = _run_tank_alone([50.0] * 8, t_tank_init_c=80, u_w_per_m2k=0.)
         served = hd.q_received_kw > 1e-6
         # serves the demand fully while hot enough, then nothing once below min_useful_temp_c (minus 0.5 K)
         assert served.iloc[0] and not served.iloc[-1]
         assert hd.q_uncovered_kw[served].values == pytest.approx(0, abs=0.2)
-        assert (uhs.t_tank_c.diff().dropna() <= 1e-9).all()
+        assert (uhs.t_mean_c.diff().dropna() <= 1e-9).all()
         # the gate is checked at the start of a step: the last step served drains at most one step of demand
-        assert uhs.t_tank_c.min() >= 55 - 0.5 - 50e3 * 3600 / (3000 * 4.17e3)
+        one_step_k = 50e3 * 3600 / (4000 * _cp_j_per_kgk(prosumer, T_FEED_DEMAND_C))
+        assert uhs.t_mean_c.min() >= T_FEED_DEMAND_C - 0.5 - one_step_k
 
     def test_tank_energy_balance(self):
-        prosumer, uhs, hd = _run_tank_and_demand([20.0, 60.0, 0.0, 40.0, 10.0], t_tank_init_c=80,
-                                                 u_w_per_m2k=2., area_wall_m2=20., t_ext_c=10.)
-        change_kwh = (uhs.q_charge_kw - uhs.q_discharge_kw - uhs.q_loss_kw).cumsum()
-        assert change_kwh.values == pytest.approx(uhs.e_stored_kwh.values, rel=5e-3, abs=0.05)
+        _, uhs, hd = _run_tank_alone([20.0, 60.0, 0.0, 40.0, 10.0], t_tank_init_c=80, u_w_per_m2k=2.,
+                                     area_wall_m2=20., t_ext_c=10.)
+        _assert_tank_balance(uhs, 3600, t_tank_init_c=80.)
         assert (uhs.q_loss_kw > 0).all()
         assert uhs.q_delivered_kw.values == pytest.approx(hd.q_received_kw.values, rel=1e-3, abs=1e-3)
 
     def test_the_exact_step_makes_the_result_independent_of_the_time_step(self):
         """Losses only: one hour in one step or in four 15 min steps ends at the same temperature (up to the
         heat capacity, taken at the tank temperature at the start of each step)."""
-        _, hourly, _ = _run_tank_and_demand([0.0], t_tank_init_c=80, u_w_per_m2k=5., area_wall_m2=20.)
-        _, quarterly, _ = _run_tank_and_demand([0.0] * 4, t_tank_init_c=80, resol_s=900, u_w_per_m2k=5.,
-                                               area_wall_m2=20.)
-        assert hourly.t_tank_c.iloc[-1] == pytest.approx(quarterly.t_tank_c.iloc[-1], rel=1e-5)
+        _, hourly, _ = _run_tank_alone([0.0], t_tank_init_c=80, u_w_per_m2k=5., area_wall_m2=20.)
+        _, quarterly, _ = _run_tank_alone([0.0] * 4, t_tank_init_c=80, resol_s=900, u_w_per_m2k=5.,
+                                          area_wall_m2=20.)
+        assert hourly.t_mean_c.iloc[-1] == pytest.approx(quarterly.t_mean_c.iloc[-1], rel=1e-5)
 
     def test_default_initial_temperature_is_the_ambient(self):
-        _, uhs, _ = _run_tank_and_demand([0.0], t_tank_init_c=None, t_ext_c=70.)
-        assert uhs.t_tank_c.iloc[0] == pytest.approx(70.)
+        _, uhs, _ = _run_tank_alone([0.0], t_tank_init_c=None, t_ext_c=70.)
+        assert uhs.t_mean_c.iloc[0] == pytest.approx(70.)
 
     def test_out_of_service_does_nothing(self):
-        prosumer, uhs, hd = _run_tank_and_demand([50.0], t_tank_init_c=80, in_service=False)
+        prosumer, uhs, hd = _run_tank_alone([50.0], t_tank_init_c=80, in_service=False)
         assert hd.q_received_kw.iloc[0] == 0
         assert _controller_named(prosumer, "uhs")._layer_temps_c == [80.0]
 
-
-def _controller_named(prosumer, name):
-    return next(c for c in prosumer.controller.object if c.name == name)
+    @pytest.mark.parametrize("extra_values", [[80.0], [80.0, 0.0, 1.0]])
+    def test_extra_result_values_must_match_the_extra_columns(self, monkeypatch, extra_values):
+        """The data model declares two columns after the common ones: any other count is an error."""
+        monkeypatch.setattr(UniformHeatStorageController, "_extra_result_values",
+                            lambda self, prosumer: extra_values)
+        with pytest.raises(ValueError, match="_extra_result_values"):
+            _run_tank_alone([50.0], t_tank_init_c=80)

@@ -1,12 +1,6 @@
 """
-A tank charged and discharged at once through the same connections: the common flow short-circuits it.
-
-Field case: a heat pump capped under a forced charge setpoint put all it made into the tank while the
-network was served from the discharge. Each outlet was booked as if the other stream did not exist -- the
-discharge drawn from the start-of-step layers, colder than the charge entering the same top layer -- so a tank
-charged with 440 kW gave 140 kW at 51 degC to the network, its stored energy flat: ~1.7 MWh lost a day. The
-charge water now reaches the discharge straight, only the net flow crosses the layers, and the tank's energy
-balance closes.
+A tank charged and discharged at once through the same connections: the charge water reaches the discharge
+straight, only the net flow crosses the layers, and the tank's energy balance closes.
 """
 import pytest
 
@@ -21,16 +15,17 @@ from tests.integrations.test_shs_forced_setpoints import (
     _run,
 )
 
-#: 15 min steps: long enough for the charge to cross a good part of the tank within a step, as hourly steps do
+#: 15 min steps: long enough for the charge to cross a good part of the tank within a step
 RESOL_S = 900
 
 
-@pytest.fixture
-def capped_forced_charge_into_a_cold_tank(monkeypatch):
+@pytest.fixture(scope="module")
+def capped_forced_charge_into_a_cold_tank():
     """A heat pump capped far under a forced charge setpoint, a cold tank, the demand served by the discharge."""
-    monkeypatch.setattr(forced, "RESOL_S", RESOL_S)
-    return _run(charge_setpoints=[50.0] * N_STEPS, hp_max_p_comp_kw=30.0,
-                init_layer_temps_c=[T_RETURN_DEMAND] * N_LAYERS)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(forced, "RESOL_S", RESOL_S)
+        return _run(charge_setpoints=[50.0] * N_STEPS, hp_max_p_comp_kw=30.0,
+                    init_layer_temps_c=[T_RETURN_DEMAND] * N_LAYERS)
 
 
 def test_the_tank_energy_balance_closes(capped_forced_charge_into_a_cold_tank):

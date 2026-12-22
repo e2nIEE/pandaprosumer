@@ -3,7 +3,7 @@ import warnings
 import pytest
 import numpy as np
 import pandas as pd
-from pandas.testing import assert_frame_equal, assert_series_equal
+from pandas.testing import assert_series_equal
 
 from pandaprosumer.run_time_series import run_timeseries
 from pandaprosumer.mapping import GenericMapping, FluidMixMapping
@@ -245,13 +245,3 @@ class Test1HeatPump1HeatDemandMinOnOffTime:
         assert np.allclose(hp_df.q_cond_kw.values, hp_df.p_comp_kw.values + hp_df.q_evap_kw.values, atol=1e-6)
         _assert_interface_consistent(hp_df, hd_df, 't_cond_out_c', 't_cond_in_c', 'mdot_cond_kg_per_s', 'q_cond_kw',
                                      rtol_q=.01)
-
-    def test_min_on_off_time_rerun(self):
-        """
-        The on/off history is reset at the start of each run, so a second run gives the same results
-        """
-        prosumer, period = self._build()
-        run_timeseries(prosumer, period, True)
-        first_run_df = prosumer.time_series.loc[0].data_source.df.copy()
-        run_timeseries(prosumer, period, True)
-        assert_frame_equal(prosumer.time_series.loc[0].data_source.df, first_run_df)

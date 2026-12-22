@@ -1,18 +1,13 @@
-"""A stratified heat storage whose downstream reports a return below the freezing point of water.
-
-Field case (a plant piped through a 2 000 kWh tank into a district heating network): when the
-electricity price rose the tank stopped charging, the network cooled within the hour and, between two iterations
-of the step, its pump reported the water coming back at -7.3 degC. The tank asserted ``t_demand_in_c >= 0`` and
-stopped the whole run. Liquid water below 0 degC is an artefact of an unsettled network solve: the tank takes it as
-water at the freezing point (as the heat exchanger already bounds its guessed return) and the step goes on, the
-network then settling on what the plant can really deliver.
+"""
+A stratified heat storage whose downstream reports a return below the freezing point (an unsettled network solve)
+takes it at the freezing point and goes on.
 """
 import numpy as np
 import pytest
 
-from pandaprosumer import create_empty_prosumer_container, create_period, create_controlled_stratified_heat_storage
-from pandaprosumer.controller.models.stratified_heat_storage import WATER_FREEZING_POINT_C
+from pandaprosumer.constants import WATER_FREEZING_POINT_C
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
+from tests.models._shs_helpers import stub_tank
 
 T_FEED_C = 85.0
 T_RETURN_SUBZERO_C = -7.324020929836819
@@ -20,18 +15,9 @@ MDOT_DEMAND_KG_PER_S = 5.92
 
 
 def _tank(t_return_c):
-    prosumer = create_empty_prosumer_container()
-    period = create_period(prosumer, 3600, name="foo", start="2020-01-01 00:00:00", end="2020-01-01 11:59:59",
-                           timezone="utc")
-    # the field tank (2 000 kWh), full of 85 degC water
-    index = create_controlled_stratified_heat_storage(prosumer, order=0, period=period, tank_height_m=6.302,
-                                                      tank_internal_radius_m=1.576, n_layers=20,
-                                                      min_useful_temp_c=50., t_ext_c=10., max_dt_s=10,
-                                                      init_layer_temps_c=[85.] * 20)
-    shs = prosumer.controller.iloc[index].object
-    shs.t_m_to_deliver = lambda _: (T_FEED_C, t_return_c, [MDOT_DEMAND_KG_PER_S])
-    shs.time_step(prosumer, "2020-01-01 06:00:00")
-    return prosumer, shs
+    """A 2 000 kWh tank full of 85 degC water."""
+    return stub_tank((T_FEED_C, t_return_c, [MDOT_DEMAND_KG_PER_S]), 85., tank_height_m=6.302,
+                     tank_internal_radius_m=1.576, time="2020-01-01 06:00:00")
 
 
 def test_a_subzero_return_does_not_stop_the_step():

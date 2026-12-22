@@ -67,9 +67,10 @@ class MappedController(Controller):
         """
         Initializes the BasicProsumerController.
         """
-        super().__init__(container, in_service, order, level, index, False,
-                         drop_same_existing_ctrl, True, overwrite,
-                         matching_params, **kwargs)
+        # pandapower >= 3.3 Controller rejects **kwargs, so they are not forwarded
+        super().__init__(container, name=name, in_service=in_service, order=order, level=level, index=index,
+                         recycle=False, drop_same_existing_ctrl=drop_same_existing_ctrl, initial_run=True,
+                         overwrite=overwrite, matching_params=matching_params)
 
         if getattr(container, "check_order", False):
             if isinstance(order, list):
@@ -264,8 +265,7 @@ class MappedController(Controller):
     @staticmethod
     def _resolve_mapped_controller(mapping_obj, controller_index, role):
         """
-        Resolve a controller object from a mapping endpoint, raising a clear
-        error if the referenced controller does not exist in the target network.
+        Return the controller object of a mapping endpoint, with a clear error if it does not exist.
 
         :param mapping_obj: The mapping object holding the responder network
         :param controller_index: The index of the controller to resolve
@@ -278,11 +278,8 @@ class MappedController(Controller):
         except KeyError:
             mapping_name = getattr(mapping_obj, "name", type(mapping_obj).__name__)
             existing = list(responder_net.controller.index) if hasattr(responder_net, "controller") else []
-            raise KeyError(
-                f"{mapping_name} references a {role} controller #{controller_index} that does "
-                f"not exist in its target network (existing controller indices: {existing}). "
-                f"The mapping was likely created with a wrong controller index."
-            )
+            raise KeyError(f"{mapping_name} references a {role} controller #{controller_index} that does not exist "
+                           f"in its target network (existing controller indices: {existing}).")
 
     def _get_mapped_responders(self, container, remove_duplicate=True):
         """
@@ -327,9 +324,8 @@ class MappedController(Controller):
         mappings = prosumer.mapping[prosumer.mapping["initiator"] == self.index].sort_values("order")
         responders = []
         for mapping_obj, responder in mappings[["object", "responder"]].itertuples(index=False):
-            # A mapping into another container (e.g. an electric output coupled to a
-            # pandapower net) indexes that container's controllers, not this prosumer's;
-            # and a network coupling has no heat to request anyway.
+            # A mapping into another container (e.g. a pandapower net) indexes that
+            # container's controllers, not this prosumer's.
             if getattr(mapping_obj, "responder_net", prosumer) is not prosumer:
                 continue
             responders.append(prosumer.controller.loc[responder]["object"])
@@ -368,6 +364,19 @@ class MappedController(Controller):
         else:
             return list_initiators
 
+    @staticmethod
+    def _controller_level(container, controller):
+        """
+        Returns the level of a controller in the controller table of a container (an int, or a list of levels).
+        The row is found by identity: ``==`` would match a distinct controller with the same parameters.
+
+        :param container: The container object
+        :param controller: The controller object
+        :return: The level of the controller
+        """
+        mask = [obj is controller for obj in container.controller.object]
+        return container.controller.loc[mask].level.values[0]
+
     def _get_mapped_initiators_on_same_level(self, container, remove_duplicate=True):
         """
         Returns a list of all the controllers for which this controller is the responder.
@@ -377,13 +386,6 @@ class MappedController(Controller):
         """
         list_initiators = self._get_mapped_initiators(container, remove_duplicate)
         return [initiator for initiator in list_initiators if self._on_same_level(container, initiator)]
-
-    @staticmethod
-    def _level_of(container, controller):
-        """
-        The level of a controller in the container's controller table (an int, or a list of levels).
-        """
-        return container.controller.loc[container.controller.object == controller].level.values[0]
 
     @staticmethod
     def _levels_overlap(level_a, level_b):
@@ -396,7 +398,7 @@ class MappedController(Controller):
         """
         True if the controller ``other`` runs on (one of) the level(s) of this controller.
         """
-        return self._levels_overlap(self._level_of(container, self), self._level_of(container, other))
+        return self._levels_overlap(self._controller_level(container, self), self._controller_level(container, other))
 
     def _unapply_initiators(self, container):
         """
@@ -648,8 +650,7 @@ class MappedController(Controller):
             stacklevel=3,
         )
 
-    def _check_return_contract(self, container, t_return_c, mdot_kg_per_s, cp_fluid_kj_per_kgk,
-                               tol_kw=RETURN_CONTRACT_TOL_KW):
+    def _check_return_contract(self, t_return_c, mdot_kg_per_s, cp_fluid_kj_per_kgk, tol_kw=RETURN_CONTRACT_TOL_KW):
         """
         Warn when this responder finalizes with a return temperature that differs from the one it promised its
         initiators (``t_keep_return_c``, set in ``t_m_to_receive``), or from the one its single initiator says it
@@ -660,7 +661,6 @@ class MappedController(Controller):
         ``mdot * cp * (t_keep_return - t_return)`` booked on one side of the boundary only. Call it in the branch
         that finalizes, with the return actually handed back.
 
-        :param container: The prosumer/net/energy_system object
         :param t_return_c: Return temperature actually handed back to the initiators [°C]
         :param mdot_kg_per_s: Mass flow received from the initiators [kg/s]
         :param cp_fluid_kj_per_kgk: Heat capacity of the fluid [kJ/(kg.K)]

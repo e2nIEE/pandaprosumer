@@ -6,13 +6,10 @@ import numpy as np
 
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
 from pandaprosumer.constants import CELSIUS_TO_K, MAX_RERUN
-from pandaprosumer.controller.base import BasicProsumerController
+from pandaprosumer.controller.base import BasicProsumerController, clamp_temperature_noise
 from pandaprosumer.controller.return_temperature import ReturnTemperatureSolver
 from pandaprosumer.controller.min_on_off_time import MinOnOffTimeMixin
 from pandaprosumer.controller.power_cap import _capped, _setpoint
-
-#: Required feed below the return by less than this is floating-point noise, not a real inversion.
-TEMPERATURE_NOISE_K = 1e-9
 
 
 def _carry_heat(q_fluid_kw, p_el_consumed_kw, mdot_kg_per_s, t_in_c, cp_fluid_kj_per_kgk, delta_t_previous_c):
@@ -156,26 +153,16 @@ class ElectricBoilerController(MinOnOffTimeMixin, BasicProsumerController):
         super().__init__(prosumer, electric_boiler_object, order=order, level=level, in_service=in_service,
                          index=index, name=name, **kwargs)
         self.fluid = prosumer.fluid
-        self._check_min_on_time(prosumer, 'min_p_kw', "Electric Boiler")
-        self._reset_on_off_state()
+        self._check_min_on_time(prosumer, 'min_p_kw')
 
-    def _get_allow_stop(self, prosumer):
-        """
-        The allow_stop element parameter, True if it is not set
-        """
-        allow_stop = self._get_element_param(prosumer, 'allow_stop')
-        if allow_stop is None or np.isnan(allow_stop):
-            allow_stop = True
-        return allow_stop
-
-    def _calculate_electric_boiler(self, prosumer, mdot_kg_per_s, t_out_c, t_in_c, allow_stop=None):
+    def _calculate_electric_boiler(self, prosumer, mdot_kg_per_s, t_out_c, t_in_c, allow_stop):
         """
         Main method for Electric Boiler physical calculation during one time step
 
         :param mdot_kg_per_s: Mass flow rate in kg/s
         :param t_out_c: Output provided temperature to the feed pipe in °C
         :param t_in_c: Input temperature from return pipe in °C
-        :param allow_stop: Whether the boiler may stop at this time step (default: the element parameter)
+        :param allow_stop: Whether the boiler may stop at this time step
 
         """
         cp_fluid_kj_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_out_c + t_in_c) / 2) / 1000
@@ -192,8 +179,6 @@ class ElectricBoilerController(MinOnOffTimeMixin, BasicProsumerController):
         max_ramp_down_kw_per_s = self._get_element_param(prosumer, 'max_ramp_down_kw_per_s')
         if np.isnan(max_ramp_down_kw_per_s):
             max_ramp_down_kw_per_s = None
-        if allow_stop is None:
-            allow_stop = self._get_allow_stop(prosumer)
 
         max_t_out_c = self._get_element_param(prosumer, 'max_t_out_c')
         if np.isnan(max_t_out_c):
@@ -234,9 +219,8 @@ class ElectricBoilerController(MinOnOffTimeMixin, BasicProsumerController):
         assert not np.isnan(t_out_required_c), f"Electric Boiler {self.name} t_out_required_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
         assert not np.isnan(t_in_required_c), f"Electric Boiler {self.name} t_in_required_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
         assert not np.isnan(mdot_required_kg_per_s).any(), f"Electric Boiler {self.name} mdot_required_kg_per_s is NaN for timestep {self.time} in prosumer {prosumer.name}"
-        if t_in_required_c - TEMPERATURE_NOISE_K <= t_out_required_c < t_in_required_c:
-            # rounding noise of a fully-served responder (e.g. an upstream tank covered it): nothing left to heat
-            t_out_required_c = t_in_required_c
+        # a fully served responder (e.g. an upstream tank covered it) may ask for its return minus rounding noise
+        t_out_required_c = clamp_temperature_noise(t_out_required_c, t_in_required_c)
         assert t_out_required_c >= t_in_required_c, f"Electric Boiler {self.name} t_out_required_c is lower than t_in_required_c for timestep {self.time} in prosumer {prosumer.name}"
 
         # A boiler that has not run for min_on_time_s yet behaves as if it could not stop
@@ -288,10 +272,8 @@ class ElectricBoilerController(MinOnOffTimeMixin, BasicProsumerController):
             cp_fluid_kj_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_out_c + t_in_c) / 2) / 1000
             efficiency_percent = self._get_element_param(prosumer, 'efficiency_percent')
             if mdot_used_kg_per_s > tol:
-                # cp re-evaluated at the new mean temperature, so the stream carries exactly q_kw
-                for _ in range(5):
-                    t_out_c = t_in_c + q_kw / (cp_fluid_kj_per_kgk * mdot_used_kg_per_s)
-                    cp_fluid_kj_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_out_c + t_in_c) / 2) / 1000
+                t_out_c, cp_fluid_kj_per_kgk = self._t_out_carrying_c(q_kw, mdot_used_kg_per_s, t_in_c,
+                                                                      cp_fluid_kj_per_kgk)
                 mdot_delivered_kg_per_s = mdot_used_kg_per_s
                 # Reapply max_t_out_c constraint after mass/energy balance adjustment
                 max_t_out_c = self._get_element_param(prosumer, 'max_t_out_c')
