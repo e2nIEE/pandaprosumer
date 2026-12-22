@@ -15,15 +15,7 @@ from pandaprosumer.controller.power_cap import _capped, _setpoint
 
 
 class ShadowedInputWarning(UserWarning):
-    """
-    Raised when a heat pump's evaporator receives both a FluidMixMapping (``fluid_evap``) and a mapped
-    ``t_evap_in_c`` value. The fluid's temperature takes precedence whenever it is set, so the mapped
-    ``t_evap_in_c`` is silently ignored - usually a wiring mistake (e.g. a source temperature profile
-    left connected next to a source fluid). Emitted once per controller.
-
-    Filter with ``warnings.simplefilter("ignore", ShadowedInputWarning)`` if both inputs are intended
-    (``t_evap_in_c`` as a fallback for the steps where the fluid delivers nothing).
-    """
+    """A heat pump's evaporator receives both a fluid and a mapped ``t_evap_in_c``: the fluid wins."""
 
 
 class HeatPumpController(BasicProsumerController):
@@ -90,10 +82,8 @@ class HeatPumpController(BasicProsumerController):
             return
         self._warned_shadowed_t_evap_in = True
         warn(
-            (f"{self.name_class()} '{self.name}' at timestep {self.time}: the evaporator receives both a fluid "
-             f"(t={t_fluid_c:.2f} C) and a mapped t_evap_in_c ({t_mapped_c:.2f} C). The fluid's temperature "
-             f"takes precedence; t_evap_in_c is ignored whenever the fluid is set. Disconnect one of the two "
-             f"inputs unless t_evap_in_c is meant as a fallback. (Reported once for this controller.)"),
+            (f"{self.name_class()} '{self.name}' at timestep {self.time}: t_evap_in_c is ignored, the evaporator "
+             f"fluid ({t_fluid_c:.2f} C) takes precedence over the mapped value ({t_mapped_c:.2f} C)."),
             ShadowedInputWarning,
             stacklevel=2,
         )
@@ -239,7 +229,17 @@ class HeatPumpController(BasicProsumerController):
         # - t_evap_in_c <= t_evap_out_c: no heat extracted on the evaporator side
         # - t_cond_out_c <= t_evap_in_c: would imply negative Carnot COP (denominator
         #   of (t_cond_out_c + pinch_c + CELSIUS_TO_K) / (t_cond_out_c - t_evap_in_c) <= 0)
-        if t_cond_out_c <= t_cond_in_c or t_evap_in_c <= t_evap_out_c or t_cond_out_c <= t_evap_in_c:
+        # - in 'lorenz' mode, a condenser log-mean temperature at or below the evaporator's: would
+        #   imply a negative Lorenz COP, although the outlet may still be above the source
+        #   (e.g. a 40 -> 80 °C stream heated from a 77 °C source)
+        cop_mode = self._cop_mode(prosumer)
+        no_lift = t_cond_out_c <= t_cond_in_c or t_evap_in_c <= t_evap_out_c or t_cond_out_c <= t_evap_in_c
+        if not no_lift and cop_mode == 'lorenz':
+            # Log-mean temperatures in K (the difference is the same in C and K)
+            mean_th_k = (t_cond_out_c - t_cond_in_c) / log((t_cond_out_c + CELSIUS_TO_K) / (t_cond_in_c + CELSIUS_TO_K))
+            mean_tc_k = (t_evap_in_c - t_evap_out_c) / log((t_evap_in_c + CELSIUS_TO_K) / (t_evap_out_c + CELSIUS_TO_K))
+            no_lift = mean_th_k <= mean_tc_k
+        if no_lift:
             # If there is no demand on the condenser, the Heat Pump is not running
             # We have to take into account ramp down constraints here
             max_ramp_down_kw_per_s = self._get_element_param(prosumer, 'max_ramp_down_kw_per_s')
@@ -265,13 +265,10 @@ class HeatPumpController(BasicProsumerController):
         # 3.-5. COP and compressor power. 'lorenz' (the default) uses the log-mean temperatures of the
         # condenser and evaporator streams, so a colder return raises the COP; 'carnot' only sees the
         # condenser outlet temperature
-        if self._cop_mode(prosumer) == 'carnot':
+        if cop_mode == 'carnot':
             cop_carnot = (t_cond_out_c + pinch_c + CELSIUS_TO_K) / (t_cond_out_c - t_evap_in_c)
             cop_hp = carnot_efficiency * cop_carnot
         else:
-            # Log-mean temperatures in K (the difference is the same in C and K)
-            mean_th_k = (t_cond_out_c - t_cond_in_c) / log((t_cond_out_c + CELSIUS_TO_K) / (t_cond_in_c + CELSIUS_TO_K))
-            mean_tc_k = (t_evap_in_c - t_evap_out_c) / log((t_evap_in_c + CELSIUS_TO_K) / (t_evap_out_c + CELSIUS_TO_K))
             cop_lorenz = mean_th_k / (mean_th_k - mean_tc_k)
             cop_hp = carnot_efficiency * cop_lorenz
         p_comp_kw = q_cond_kw / cop_hp
@@ -287,18 +284,7 @@ class HeatPumpController(BasicProsumerController):
         if np.isnan(max_cop):
             max_cop = None
         if max_cop is not None and cop_hp > max_cop + 1e-3:
-            # max_cop is an EFFICIENCY bound: cap the COP and keep the REQUESTED
-            # condenser outlet temperature. A previous version instead RAISED
-            # t_cond_out to the temperature where capped Carnot is self-consistent
-            #   t = max_cop·(T_evap)/(max_cop − η) − 273.15
-            # — a "free temperature upgrade" that delivered far hotter fluid than
-            # the downstream demand contract asked for (e.g. a 65 °C DHW request
-            # served at 76–94 °C, tracking the evaporator-side temperature). In a
-            # coupled simulation the downstream storage then overheated above its
-            # design band and an upstream optimiser saw out-of-bounds initial
-            # states every iteration. Real machines modulate at the requested
-            # setpoint with bounded efficiency — they don't overshoot delivery
-            # temperature because the source got warmer.
+            # max_cop bounds efficiency: cap the COP, keep the requested t_cond_out.
             cop_hp = max_cop
             p_comp_kw = q_cond_kw / cop_hp
             q_evap_kw = q_cond_kw - p_comp_kw
@@ -424,13 +410,7 @@ class HeatPumpController(BasicProsumerController):
         cop_carnot = (t_cond_out_c + pinch_c + CELSIUS_TO_K) / (t_cond_out_c - t_evap_in_c)
         cop_hp = carnot_efficiency * cop_carnot
 
-        # max_cop is an efficiency bound and must be enforced on this evaporator-driven
-        # path too, not just in _calculate_heat_pump. q_evap is the anchored quantity
-        # here (fixed evaporator mass flow), so capping the COP raises the compressor
-        # power (and hence q_cond) for the same source heat — mirroring the forward
-        # path, which keeps q_cond fixed and raises p_comp. Without this cap, a DHW HP
-        # with a low temperature lift (warm source, 65 °C sink) can return COP 4-6
-        # despite max_cop=4.0.
+        # Enforce max_cop here too: q_evap is fixed, so p_comp (and q_cond) rise.
         max_cop = self._get_element_param(prosumer, 'max_cop')
         if not np.isnan(max_cop) and cop_hp > max_cop + 1e-3:
             cop_hp = max_cop
@@ -618,18 +598,15 @@ class HeatPumpController(BasicProsumerController):
             result_fluid_mix.append({FluidMixMapping.TEMPERATURE_KEY: t_cond_out_c,
                                      FluidMixMapping.MASS_FLOW_KEY: mdot_kg_per_s})
 
-        # Clamp a small negative evaporator load to 0. When the HP is forced ON
-        # at near-zero condenser duty (e.g. forced on overnight with the DHW
-        # tank full, warm ambient loop), the minimum compressor power exceeds the
-        # tiny q_cond, COP dips below 1 and q_evap = q_cond - p_comp goes a few
-        # kW negative. Physically the surplus electrical work is dissipated and
-        # the source draw floors at 0 — not a wiring fault. Only a *gross*
-        # negative (tens of kW) signals a real error, so keep that guard.
+        # Forced ON at near-zero duty, COP < 1 makes q_evap slightly negative: floor it at 0, so no
+        # heat is drawn from the source (no flow on a free source, a fixed supplied flow is bypassed).
         if q_evap_kw < 0.0:
             assert q_evap_kw > -5.0, (
                 f"Heat Pump {self.name} q_evap_kw grossly negative ({q_evap_kw}) "
                 f"for timestep {self.time} in prosumer {prosumer.name}")
             q_evap_kw = 0.0
+            mdot_evap_kg_per_s = max(mdot_evap_kg_per_s, 0.0)
+            t_evap_out_c = t_evap_in_c
 
         result = np.array([[q_cond_kw, p_comp_kw, q_evap_kw, cop_hp,
                             mdot_cond_kg_per_s, t_cond_in_c, t_cond_out_c,

@@ -19,8 +19,8 @@ class StratifiedHeatStorageControllerData:
         Index of the period, default is None.
     input_columns : List[str]
         List of input column names. Both inputs are optional external dispatch
-        setpoints (e.g. from a MILP supervisor or an optimiser result replayed as a
-        time series). NaN (not mapped) or a negative value means "no setpoint":
+        setpoints (e.g. an optimised schedule mapped as a time series).
+        NaN (not mapped) or a negative value means "no setpoint":
         the storage's own charge/discharge logic applies for that timestep.
         ``0.0`` is a setpoint (force no charge / no discharge).
 

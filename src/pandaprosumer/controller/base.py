@@ -7,10 +7,15 @@ import logging as pplog
 import numpy as np
 
 from .mapped import MappedController
-from ..constants import CELSIUS_TO_K
+from ..constants import CELSIUS_TO_K, TEMPERATURE_NOISE_K
 from ..mapping import FluidMixMapping
 
 logger = pplog.getLogger(__name__)
+
+
+def clamp_temperature_noise(t_out_c, t_in_c):
+    """Return ``t_in_c`` when ``t_out_c`` is below it by floating-point noise only (nothing to heat)."""
+    return t_in_c if t_in_c - TEMPERATURE_NOISE_K <= t_out_c < t_in_c else t_out_c
 
 
 class BasicProsumerController(MappedController):
@@ -112,7 +117,7 @@ class BasicProsumerController(MappedController):
         for responder in responders:
             same_container = False
             for _, controller_row in prosumer.controller.iterrows():
-                if controller_row.object == responder:
+                if controller_row.object is responder:
                     same_container = True
             if same_container:
                 tfeed_i, treturn_i, mdot_i = responder.t_m_to_receive(prosumer)
@@ -122,7 +127,7 @@ class BasicProsumerController(MappedController):
                     if found_container:
                         break
                     for _, controller_row in mapping_row.object.responder_net.controller.iterrows():
-                        if controller_row.object == responder:
+                        if controller_row.object is responder:
                             found_container = True
                             container = mapping_row.object.responder_net
                             tfeed_i, treturn_i, mdot_i = responder.t_m_to_receive(container)
