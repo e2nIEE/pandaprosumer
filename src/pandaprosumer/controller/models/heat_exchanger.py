@@ -497,10 +497,7 @@ class HeatExchangerController(BasicProsumerController):
                     elif mdot_1_kg_per_s < self._mdot_1_provided_kg_per_s:
                         # If the primary mass flow is lower than the one required by the Heat Exchanger,
                         # model a bypass on the primary side where the extra mass flow doesn't exchange heat.
-                        # The primary outlet is the mix of the bypass (at the inlet) and the drawn flow, by an
-                        # enthalpy balance from the inlet: the heat booked from it is the heat exchanged (a
-                        # mass-weighted temperature booked 0.23 % more, the heat capacity at the mean of the
-                        # inlet and the mix being higher than at the mean across the exchanger)
+                        # Mix the bypass by enthalpy from the inlet, so the heat booked is the heat exchanged
                         mdot_bypass_kg_per_s = self._mdot_1_provided_kg_per_s - mdot_1_kg_per_s
                         t_1_out_c = mix_temperature_c(self.primary_fluid, [mdot_bypass_kg_per_s, mdot_1_kg_per_s],
                                                       [t_1_in_c, t_1_out_c], t_ref_c=t_1_in_c)
