@@ -126,8 +126,6 @@ class Test1HeatExchanger1HeatDemandMapping:
 
         
         # A 69.9 degC feed cannot heat the secondary to the 76.85 degC it asks: no exchange, no primary flow.
-        # (The LMTD dichotomy has no root for a feed below the outlet; run on it anyway, it answered a primary
-        # cooled to 43.6 degC by 2.7 kg/s.)
         prosumer.controller.loc[hd_controller_index].object.t_m_to_receive = lambda p: (76.85, 30, 1.530896781)
         assert (prosumer.controller.loc[hx_controller_index].object.t_m_to_receive_for_t(prosumer, 69.9) ==
                 pytest.approx((69.9, 69.9, 0.), abs=1e-9))

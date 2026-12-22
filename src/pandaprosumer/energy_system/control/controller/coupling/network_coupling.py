@@ -34,6 +34,7 @@ class NetworkCouplingControl(BasicProsumerController):
         self.mdot_fluid_map_input_col = mdot_fluid_map_input_col
         self.temp_fluid_map_output_idx = temp_fluid_map_output_idx
         self.mdot_fluid_map_output_idx = mdot_fluid_map_output_idx
+        self._written_inputs = None  # the prosumer outputs control_step last wrote into the network
         if self.temp_fluid_map_output_idx is not None and self.mdot_fluid_map_output_idx is not None:
             if not (len(self.result_columns) > temp_fluid_map_output_idx
                     and len(self.result_columns) > mdot_fluid_map_output_idx):
@@ -60,15 +61,13 @@ class NetworkCouplingControl(BasicProsumerController):
         """
         Converged once applied AND the prosumer outputs mapped into it are still the ones it wrote into the network.
 
-        A prosumer controller may run again after this coupling wrote its outputs, within the same level: a heat
-        exchanger first answers with a guessed secondary return, writes that heat, then reruns once its demand
-        answers with the real return. Without this check the network kept the first answer (a coupled network: 220 kW
-        extracted from a 42 degC network the exchanger finally drew nothing from, cooling the water to -17 degC
-        and losing the heat). Unconverged, the coupling writes the final outputs and the network is solved again.
+        A prosumer controller may run again after this coupling wrote its outputs, within the same level (a heat
+        exchanger rerun once its demand answers with the real return). Unconverged, the coupling writes the final
+        outputs and the network is solved again.
         """
         if not super().is_converged(net):
             return False
-        written = getattr(self, "_written_inputs", None)
+        written = self._written_inputs
         if written is None or self.inputs is None or np.size(self.inputs) == 0:
             return True
         return bool(np.allclose(np.nan_to_num(self.inputs, nan=0.), written, rtol=1e-6, atol=1e-6))

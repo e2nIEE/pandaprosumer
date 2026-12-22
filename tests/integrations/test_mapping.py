@@ -55,7 +55,9 @@ class TestMapping:
         assert len(dummy_controller._get_mapped_responders(prosumer, remove_duplicate=False)) == 0
         assert len(dummy_controller._get_mappings(prosumer)) == 0
         assert len(dummy_controller2._get_mappings(prosumer)) == 0
-        assert dummy_controller2.t_m_to_deliver(prosumer) == pytest.approx((0, 0, np.array([])))
+        t_feed_c, t_ret_c, mdot_tab_kg_per_s = dummy_controller2.t_m_to_deliver(prosumer)
+        assert (t_feed_c, t_ret_c) == pytest.approx((0, 0))
+        assert len(mdot_tab_kg_per_s) == 0
         assert dummy_controller2.t_m_to_receive(prosumer) == pytest.approx((0, 0, 0))
 
         dummy_controller2.t_m_to_deliver = lambda container: (100, 30.5, np.array([1, 5.2, 0.3]))
@@ -344,16 +346,19 @@ class TestMapping:
 
         assert responder_controller.inputs[0][0] == mapped_values[0] * 1000 + 273.15
 
-    def test_generic_unknown_column_raises(self):
-        """
-        A Generic mapping on a column the controller does not have names the controller and its columns
-        """
+    @staticmethod
+    def _dummy_pair():
+        """A prosumer with an initiator (result ``ctrl_out`` = 1) named 'init' and a responder (input ``ctrl_in``)."""
         prosumer = create_empty_prosumer_container(check_order=False)
         initiator_index = _init_dummy_controller(prosumer, [], ['ctrl_out'], name="init")
         responder_index = _init_dummy_controller(prosumer, ['ctrl_in'], [], name="resp")
         initiator = prosumer.controller.loc[initiator_index, 'object']
         initiator.step_results = np.array([[1.]])
+        return prosumer, initiator_index, responder_index, initiator
 
+    def test_generic_unknown_column_raises(self):
+        """A Generic mapping on a column the controller does not have names the controller and its columns"""
+        prosumer, initiator_index, responder_index, initiator = self._dummy_pair()
         GenericMapping(container=prosumer, initiator_id=initiator_index, initiator_column="wrong_out",
                        responder_id=responder_index, responder_column="ctrl_in", order=0)
         with pytest.raises(ValueError, match=re.escape(
@@ -361,12 +366,7 @@ class TestMapping:
             self._map(prosumer, initiator)
 
     def test_generic_unknown_operation_raises(self):
-        prosumer = create_empty_prosumer_container(check_order=False)
-        initiator_index = _init_dummy_controller(prosumer, [], ['ctrl_out'])
-        responder_index = _init_dummy_controller(prosumer, ['ctrl_in'], [])
-        initiator = prosumer.controller.loc[initiator_index, 'object']
-        initiator.step_results = np.array([[1.]])
-
+        prosumer, initiator_index, responder_index, initiator = self._dummy_pair()
         GenericMapping(container=prosumer, initiator_id=initiator_index, initiator_column="ctrl_out",
                        responder_id=responder_index, responder_column="ctrl_in", order=0,
                        application_operation="multiply")

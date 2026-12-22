@@ -118,6 +118,7 @@ class Test1GasBoiler1HeatDemandMapping:
         assert_series_equal(gb_out_temp_c, dmd_in_temp_c, check_names=False, rtol=.01)
         assert_series_equal(dmd_out_temp_c, gb_in_temp_c, check_names=False, rtol=.01)
 
+
 class Test1GasBoiler1HeatDemandMinOnOffTime:
     """
     A Gas Boiler with min_on_time_s and min_off_time_s mapped to a Heat Demand that switches on and off every hour
@@ -160,7 +161,8 @@ class Test1GasBoiler1HeatDemandMinOnOffTime:
 
     def test_min_on_off_time_rerun(self):
         """
-        The on/off history is reset at the start of each run, so a second run gives the same results
+        The on/off history (shared by all elements with min_on_time_s) is reset at the start of each run,
+        so a second run gives the same results
         """
         prosumer, period = self._build()
         run_timeseries(prosumer, period, True)

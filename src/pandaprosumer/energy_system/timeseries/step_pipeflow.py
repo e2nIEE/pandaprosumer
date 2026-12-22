@@ -1,20 +1,13 @@
 """
 One transient network state per time step for the pandapipes nets of an energy system.
 
-`run_timeseries` runs a pipeflow for every control level that holds a network controller, plus an initial run
-per step. In transient mode each pipeflow call takes the network's current temperatures as the state of the
-previous time step (pandapipes copies `TOUTINIT` into `T_OUT_OLD`), so N pipeflows in one step advanced the
-network by N x dt: the heat stored in the pipes, and the time the water takes to travel, were N times too short.
+`run_timeseries` may solve a net several times per time step (an initial run, then one per control level with a
+network controller). In transient mode each pipeflow takes the current temperatures as the previous state
+(pandapipes copies `TOUTINIT` into `T_OUT_OLD`), so N solves would advance the network by N x dt.
+`StepPipeflow` restarts every solve of step t from the state at the end of step t - 1 and skips a solve whose
+inputs did not change. The first step is transient too, from the state the net holds when the run starts.
 
-`StepPipeflow` makes every solve of step t start from the state the network had at the end of step t - 1,
-and skips a solve whose inputs did not change since the last solve of the same step.
-
-The first step is transient too: it starts from the steady state the net holds when the run begins (usually
-solved at the supply setpoint and initial demands). pandapipes would otherwise solve step 0 as a steady state,
-which does not exist when the plant is too small: the network would start the period already cold.
-
-The proper fix belongs to pandapipes (advance the state only when `simulation_time_step` changes, not on every
-call); this is the practical place to do it until then.
+Advancing the state only when `simulation_time_step` changes would ideally be done in pandapipes itself.
 """
 
 import copy
@@ -71,8 +64,8 @@ def _input_fingerprint(net):
     """
     Digest of every pipeflow input of the net (the declared input columns of each component table).
 
-    Called before every pipeflow, so it hashes the columns' numpy buffers directly: hashing the tables with
-    `pd.util.hash_pandas_object` cost about a sixth of a whole coupled run.
+    Called before every pipeflow, so it hashes the columns' numpy buffers directly (much faster than
+    `pd.util.hash_pandas_object`).
     """
     digest = hashlib.sha1()
     try:
@@ -131,7 +124,7 @@ class StepPipeflow:
         substeps, dt_s = self._substeps(net, kwargs) if transient else (1, None)
         loss_w = 0.0
         for substep in range(substeps):
-            if transient and dt_s is not None:
+            if dt_s is not None:
                 # pandapipes advances the net by dt from its current state on every transient call
                 kwargs = {**kwargs, "dt": dt_s, "simulation_time_step": step * substeps + substep + 1}
             pandapipes.pipeflow(net, **kwargs)

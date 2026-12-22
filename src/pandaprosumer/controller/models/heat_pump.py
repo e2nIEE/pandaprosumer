@@ -17,15 +17,7 @@ from pandaprosumer.controller.power_cap import _capped, _setpoint
 
 
 class ShadowedInputWarning(UserWarning):
-    """
-    Raised when a heat pump's evaporator receives both a FluidMixMapping (``fluid_evap``) and a mapped
-    ``t_evap_in_c`` value. The fluid's temperature takes precedence whenever it is set, so the mapped
-    ``t_evap_in_c`` is silently ignored - usually a wiring mistake (e.g. a source temperature profile
-    left connected next to a source fluid). Emitted once per controller.
-
-    Filter with ``warnings.simplefilter("ignore", ShadowedInputWarning)`` if both inputs are intended
-    (``t_evap_in_c`` as a fallback for the steps where the fluid delivers nothing).
-    """
+    """A heat pump's evaporator receives both a fluid and a mapped ``t_evap_in_c``: the fluid wins."""
 
 
 class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
@@ -74,8 +66,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         # Whether the ShadowedInputWarning was already emitted (once per controller, not once per step)
         self._warned_shadowed_t_evap_in = False
 
-        self._check_min_on_time(prosumer, 'min_p_comp_kw', "Heat Pump")
-        self._reset_on_off_state()
+        self._check_min_on_time(prosumer, 'min_p_comp_kw')
 
     @property
     def _t_evap_in_c(self):
@@ -98,10 +89,8 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
             return
         self._warned_shadowed_t_evap_in = True
         warn(
-            (f"{self.name_class()} '{self.name}' at timestep {self.time}: the evaporator receives both a fluid "
-             f"(t={t_fluid_c:.2f} C) and a mapped t_evap_in_c ({t_mapped_c:.2f} C). The fluid's temperature "
-             f"takes precedence; t_evap_in_c is ignored whenever the fluid is set. Disconnect one of the two "
-             f"inputs unless t_evap_in_c is meant as a fallback. (Reported once for this controller.)"),
+            (f"{self.name_class()} '{self.name}' at timestep {self.time}: t_evap_in_c is ignored, the evaporator "
+             f"fluid ({t_fluid_c:.2f} C) takes precedence over the mapped value ({t_mapped_c:.2f} C)."),
             ShadowedInputWarning,
             stacklevel=2,
         )
@@ -274,10 +263,8 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
                     default_delta_t_evap_c = self._get_element_param(prosumer, 'delta_t_evap_c')
                     return self._ramp_down(prosumer, t_cond_out_c, t_cond_in_c, t_evap_in_c, carnot_efficiency, default_delta_t_evap_c, max_decrease, pinch_c)
                    
-            # Complete shutdown (no ramp constraint or already at zero): no condenser flow, like the
-            # 'stays off' branch below. Handing the requested flow on at the promised return temperature
-            # would give the responders a stream labelled with a temperature the heat pump did not produce
-            # (a storage that returns it at another temperature books heat that nobody made)
+            # Complete shutdown (no ramp constraint or already at zero): no condenser flow, so the responders
+            # do not get a stream at a temperature the heat pump did not produce
             return (0, 0, 0, 0,
                     0, t_cond_in_c, t_cond_in_c,
                     0, t_evap_in_c, t_evap_in_c)
@@ -304,18 +291,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         if np.isnan(max_cop):
             max_cop = None
         if max_cop is not None and cop_hp > max_cop + 1e-3:
-            # max_cop is an EFFICIENCY bound: cap the COP and keep the REQUESTED
-            # condenser outlet temperature. A previous version instead RAISED
-            # t_cond_out to the temperature where capped Carnot is self-consistent
-            #   t = max_cop·(T_evap)/(max_cop − η) − 273.15
-            # — a "free temperature upgrade" that delivered far hotter fluid than
-            # the downstream demand contract asked for (e.g. a 65 °C DHW request
-            # served at 76–94 °C, tracking the evaporator-side temperature). In a
-            # coupled simulation the downstream storage then overheated above its
-            # design band and an upstream optimiser saw out-of-bounds initial
-            # states every iteration. Real machines modulate at the requested
-            # setpoint with bounded efficiency — they don't overshoot delivery
-            # temperature because the source got warmer.
+            # max_cop bounds efficiency: cap the COP, keep the requested t_cond_out.
             cop_hp = max_cop
             p_comp_kw = q_cond_kw / cop_hp
             q_evap_kw = q_cond_kw - p_comp_kw
@@ -454,9 +430,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
             if not delta_t_cond_previous_c > 1e-3:
                 return result
             t_cond_out_c = t_cond_in_c + delta_t_cond_previous_c
-        # With a negligible condenser mass flow, the required compressor power is below min_p_comp_kw while the
-        # heat pump was running: _calculate_heat_pump holds it at min_p_comp_kw. If the temperatures make it
-        # impossible to run (no lift between the evaporator and the condenser), the heat pump stops anyway
+        # A negligible flow lets _calculate_heat_pump hold the compressor at min_p_comp_kw
         return self._calculate_heat_pump(prosumer, 1e-6, t_cond_out_c, t_cond_in_c, t_evap_in_c, pinch_c)
 
     def _calculate_heat_pump_reverse(self, prosumer, mdot_evap_kg_per_s, t_evap_in_c, t_evap_out_c, t_cond_in_c, t_cond_out_c):
@@ -473,13 +447,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         cop_carnot = (t_cond_out_c + pinch_c + CELSIUS_TO_K) / (t_cond_out_c - t_evap_in_c)
         cop_hp = carnot_efficiency * cop_carnot
 
-        # max_cop is an efficiency bound and must be enforced on this evaporator-driven
-        # path too, not just in _calculate_heat_pump. q_evap is the anchored quantity
-        # here (fixed evaporator mass flow), so capping the COP raises the compressor
-        # power (and hence q_cond) for the same source heat — mirroring the forward
-        # path, which keeps q_cond fixed and raises p_comp. Without this cap, a DHW HP
-        # with a low temperature lift (warm source, 65 °C sink) can return COP 4-6
-        # despite max_cop=4.0.
+        # Enforce max_cop here too: q_evap is fixed, so p_comp (and q_cond) rise.
         max_cop = self._get_element_param(prosumer, 'max_cop')
         if not np.isnan(max_cop) and cop_hp > max_cop + 1e-3:
             cop_hp = max_cop
@@ -608,17 +576,12 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
                                                                    overflow_strategy=overflow_strategy)
 
             rerun = False
-            if (len(self._get_mapped_responders(prosumer)) > 1
-                    and (mdot_cond_kg_per_s < mdot_cond_required_kg_per_s or return_solver.started)):
-                # If the heat pump is not able to deliver the required mass flow, its condenser return is the
-                # mix of what its responders give back for the flows it delivers, each one returning the same
-                # temperature whatever flow it gets: rerun until the return it is calculated with is that mix
-                t_cond_in_mixed_c, t_returns_c = self._mixed_return_temperature_c(prosumer, result_mdot_tab_kg_per_s,
-                                                                                  t_cond_in_required_c)
-                t_cond_in_next_c = return_solver.next_guess(t_cond_in_required_c, t_cond_in_mixed_c, t_returns_c)
-                if t_cond_in_next_c is not None:
-                    t_cond_in_required_c = t_cond_in_next_c
-                    rerun = True
+            t_cond_in_next_c = self._next_return_c(prosumer, return_solver,
+                                                   mdot_cond_kg_per_s < mdot_cond_required_kg_per_s,
+                                                   result_mdot_tab_kg_per_s, t_cond_in_required_c)
+            if t_cond_in_next_c is not None:
+                t_cond_in_required_c = t_cond_in_next_c
+                rerun = True
 
         # After merit-order capping, ensure mass and energy balance at the interface.
         # If the effective condenser mass flow differs from what the model used, re-run the
@@ -672,16 +635,13 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
             result_fluid_mix.append({FluidMixMapping.TEMPERATURE_KEY: t_cond_out_c,
                                      FluidMixMapping.MASS_FLOW_KEY: mdot_kg_per_s})
 
-        # Clamp a small negative evaporator load to 0. When the HP is forced ON
-        # at near-zero condenser duty (e.g. forced on overnight with the DHW
-        # tank full, warm ambient loop), the minimum compressor power exceeds the
-        # tiny q_cond, COP dips below 1 and q_evap = q_cond - p_comp goes a few
-        # kW negative. Physically the surplus electrical work is dissipated and
-        # the source draw floors at 0 — not a wiring fault. Only a *gross*
-        # negative (tens of kW) signals a real error, so keep that guard.
+        # Forced ON at near-zero duty, COP < 1 makes q_evap slightly negative: floor it at 0, so no
+        # heat is drawn from the source (no flow on a free source, a fixed supplied flow is bypassed).
         if q_evap_kw < 0.0:
             self._check(q_evap_kw > -5.0, f"q_evap_kw grossly negative ({q_evap_kw})", prosumer)
             q_evap_kw = 0.0
+            mdot_evap_kg_per_s = max(mdot_evap_kg_per_s, 0.0)
+            t_evap_out_c = t_evap_in_c
 
         result = np.array([[q_cond_kw, p_comp_kw, q_evap_kw, cop_hp,
                             mdot_cond_kg_per_s, t_cond_in_c, t_cond_out_c,

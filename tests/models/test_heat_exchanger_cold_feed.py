@@ -1,16 +1,7 @@
-"""A primary feed colder than the secondary requires must not drive the guessed secondary return below freezing.
-
-Field case: a 10 kW heat pump for ~300 kW of buildings. The network pump injects exactly the
-plant's heat, so the network water cools hour after hour and reaches a care-home substation (85/50 -> 40/70)
-at 11 degC. When the feed is colder than the requested secondary outlet, `control_step` slides the outlet down
-to `t_1_in - 5` and, once that falls under the secondary return, guesses the return by keeping the secondary
-temperature difference: 40 + (6 - 70) = -24 degC, and the `t_2_in_c >= 0` assertion stopped the run.
-
-The guess itself is needed: a responder whose return is an outcome (a dry cooler cooling towards the air) only
-reveals it once it receives water, and reruns the exchanger with it. So the guess stays, bounded by the freezing
-point of water; a feed too cold to heat even that exchanges nothing. Here the demand is stubbed (no rerun):
-these tests pin the exchanger's own first answer. tests/integrations/test_hx_cold_feed_heat_demand.py runs it
-against a real heat demand.
+"""
+A heat exchanger whose primary feed is colder than its secondary requires: the outlet keeps a 5 K hot-end
+approach, the guessed secondary return stops at the freezing point, and a starved exchanger keeps its valve open.
+The demand is stubbed here; tests/integrations/test_hx_cold_feed_heat_demand.py uses a real one.
 """
 import numpy as np
 import pytest
@@ -19,7 +10,7 @@ from pandaprosumer import create_empty_prosumer_container, create_period, create
 
 CP_W = 4186.0
 
-CARE_HOME_HX = {
+SUBSTATION_HX = {
     't_1_in_nom_c': 85.,
     't_1_out_nom_c': 50.,
     't_2_in_nom_c': 40.,
@@ -29,7 +20,7 @@ CARE_HOME_HX = {
     'min_delta_t_1_c': 5.,
     'max_q_kw': 2000.,
 }
-#: The care home's 70/40 secondary at 50 kW
+#: A 70/40 secondary at 50 kW
 MDOT_2_KG_PER_S = 50e3 / (CP_W * 30.)
 #: The primary flow a starved exchanger draws, valve open: those 50 kW over the nominal 85/50 degC primary
 STARVED_MDOT_1_KG_PER_S = 50e3 / (CP_W * 35.)
@@ -41,7 +32,7 @@ def _period(prosumer):
 
 def _run_hx(t_1_in_c, t_2_out_c=70., t_2_in_c=40., mdot_2_kg_per_s=MDOT_2_KG_PER_S):
     prosumer = create_empty_prosumer_container()
-    idx = create_controlled_heat_exchanger(prosumer, order=0, period=_period(prosumer), **CARE_HOME_HX)
+    idx = create_controlled_heat_exchanger(prosumer, order=0, period=_period(prosumer), **SUBSTATION_HX)
     hx = prosumer.controller.iloc[idx].object
     hx.inputs = np.array([[t_1_in_c]])
     hx.t_m_to_deliver = lambda x: (t_2_out_c, t_2_in_c, [mdot_2_kg_per_s])
@@ -64,28 +55,16 @@ class TestColdPrimaryFeed:
         assert r['q_kw'] == pytest.approx(r['mdot_2'] * CP_W * (r['t_2_out'] - r['t_2_in']) / 1e3,
                                           rel=1e-2, abs=1e-6)
 
-    def test_the_field_case_guesses_a_return_at_the_freezing_point(self):
+    def test_the_guessed_return_stops_at_the_freezing_point(self):
         """11.02 degC: the outlet slides to 6.02 degC, the guessed return stops at 0 instead of -23.98 degC."""
         r = _run_hx(11.02)
         assert r['t_2_out'] == pytest.approx(6.02)
         assert r['t_2_in'] == pytest.approx(0.)
 
-    def test_the_outlet_landing_on_the_return_exchanges_nothing(self):
-        """45 degC: the outlet slides exactly onto the 40 degC return -- a zero difference that used to divide
-        into an infinite secondary flow. Nothing to heat: no exchange, the primary passes through valve open.
-        (A guessed 10 degC return here would book 50 kW the demand never receives: handed back exactly the
-        return it promised, it does not rerun the exchanger.)"""
-        r = _run_hx(45.)
-        assert r['mdot_1'] == pytest.approx(STARVED_MDOT_1_KG_PER_S, rel=2e-2)
-        assert r['t_1_out'] == pytest.approx(45.)
-        assert r['q_kw'] == 0
-        assert r['t_2_in'] == pytest.approx(40.)
-        assert r['t_2_out'] == pytest.approx(40.)
-
-    @pytest.mark.parametrize("t_1_in_c", [0.5, 4., 5.])
-    def test_a_feed_too_cold_to_heat_water_exchanges_nothing(self, t_1_in_c):
-        """The outlet would land at or below the freezing point: no exchange, the secondary passes at its own return
-        and the primary passes through valve open."""
+    @pytest.mark.parametrize("t_1_in_c", [0.5, 4., 5., 45.])
+    def test_a_feed_that_cannot_heat_exchanges_nothing_valve_open(self, t_1_in_c):
+        """The outlet lands on the 40 degC return (45 degC) or at the freezing point: no exchange, the secondary
+        passes at its return and the primary passes through at the flow the demand would need."""
         r = _run_hx(t_1_in_c)
         assert r['mdot_1'] == pytest.approx(STARVED_MDOT_1_KG_PER_S, rel=2e-2)
         assert r['q_kw'] == 0
@@ -93,6 +72,11 @@ class TestColdPrimaryFeed:
         assert r['t_2_in'] == pytest.approx(40.)
         assert r['t_2_out'] == pytest.approx(40.)
         assert r['mdot_2'] == pytest.approx(MDOT_2_KG_PER_S)
+
+    def test_no_demand_draws_no_flow(self):
+        r = _run_hx(45., mdot_2_kg_per_s=0.)
+        assert r['mdot_1'] == 0
+        assert r['q_kw'] == 0
 
     @pytest.mark.parametrize("t_1_in_c", [46., 52., 60.])
     def test_a_lukewarm_feed_lowers_the_outlet_and_keeps_the_return(self, t_1_in_c):
@@ -109,12 +93,7 @@ class TestColdPrimaryFeed:
 
 
 class TestFeedJustAboveTheOutlet:
-    """
-    A feed a fraction of a degree above the requested outlet used to keep that outlet with no hot-end approach:
-    in a coupled network (325 kW at 71.1 degC) the primary then left barely cooled at 15.5 kg/s, ten times
-    its nominal flow, which drained the network's heat in one hour and starved every substation the next. The
-    outlet now slides from 5 K above the requested one, so the primary flow is continuous across that threshold.
-    """
+    """A feed less than 5 K above the requested outlet lowers it, so the primary flow is continuous there."""
 
     MDOT_2_325_KW = 325e3 / (CP_W * 30.)
 
@@ -129,22 +108,3 @@ class TestFeedJustAboveTheOutlet:
         assert flows[1] == pytest.approx(flows[0], rel=1e-2)
         assert flows[3] == pytest.approx(flows[2], rel=1e-2)
         assert max(flows) < 3.5, "about 1.5 x the nominal primary flow of 325 kW over 85/50 degC, no pinch blow-up"
-
-
-class TestStarvedValveOpen:
-    """
-    A substation starved by a feed too cold to heat with opens its valve rather than closing it: the network keeps
-    circulating through it, unheated, so a heat-led plant sees the load and can warm the network up again. Closed,
-    a network cooled overnight drew 0.3 kg/s, a CHP saw 78 kW (under its minimum load) and stayed off all day.
-    """
-
-    def test_a_starved_exchanger_draws_its_nominal_flow_and_exchanges_nothing(self):
-        r = _run_hx(45.)
-        assert r['q_kw'] == 0
-        assert r['t_1_out'] == pytest.approx(45.)
-        assert r['mdot_1'] == pytest.approx(STARVED_MDOT_1_KG_PER_S, rel=2e-2)
-
-    def test_no_demand_draws_no_flow(self):
-        r = _run_hx(45., mdot_2_kg_per_s=0.)
-        assert r['mdot_1'] == 0
-        assert r['q_kw'] == 0

@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 from pandapower.timeseries.data_sources.frame_data import DFData
 
 from pandaprosumer import create_controlled_const_profile
@@ -171,7 +172,6 @@ class TestConstProfile:
 
 def test_missing_column_raises_at_creation():
     """A profile column absent from the data source is reported when the controller is created, with its name"""
-    import pytest
     prosumer = create_empty_prosumer_container()
     period, data_source = _define_and_get_period_and_data_source(prosumer)
     with pytest.raises(ValueError, match=r"\['not_a_column'\] not found in the data source"):

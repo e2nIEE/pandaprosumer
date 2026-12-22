@@ -1,19 +1,4 @@
-"""
-Return temperature of a producer that cannot deliver all the mass flow its responders ask for.
-
-A producer short of mass flow (at its maximum power, or fed with less primary flow than it needs)
-serves its responders in merit order: the first ones fully, the last one partly. The water it gets
-back is the mix of the responders' returns weighted by the flows it actually delivers, and that mix
-depends on the return the producer assumed: a warmer return lets a power-capped producer push more
-flow, so more of it goes to the last responder. The return is therefore the fixed point of
-``t = g(t)``.
-
-Plain substitution ``t <- g(t)`` contracts by ``(T_last - t) / (T_feed - t)``, where ``T_last`` is the
-return of the responder served partly: it slows down as that return approaches the feed. A 100 kW
-gas boiler sending 95 kW to a 40 °C return and the rest to a 72 °C one, both at 80 °C, contracts by
-about 0.76 per pass and needed some 30 passes, more than ``MAX_RERUN``.
-:class:`ReturnTemperatureSolver` takes secant steps instead and converges in a few passes.
-"""
+"""Return temperature of a producer that cannot deliver all the mass flow its responders ask for."""
 
 import numpy as np
 
@@ -22,22 +7,14 @@ from pandaprosumer.constants import TEMPERATURE_CONVERGENCE_THRESHOLD_C
 
 class ReturnTemperatureSolver:
     """
-    Solve ``h(t) = g(t) - t = 0`` for the return temperature ``t`` a producer gets back.
+    Return temperature ``t`` a producer short of mass flow gets back: the fixed point of ``t = g(t)``.
 
-    The caller computes, for the return it tried, the mix its responders really give back
-    (``g(t)``) and asks :meth:`next_guess` for the return to try next. A mix lies between the
-    coldest and the warmest of the responders' returns, so ``h >= 0`` at the coldest and ``h <= 0`` at
-    the warmest: the root is bracketed from the first pass on. Each pass narrows the
-    bracket (``h > 0`` below the root, ``h < 0`` above it) and takes a secant step on ``h`` through
-    the last two passes; a step that leaves the bracket, or a bracket that did not halve over the last
-    two passes, is replaced by a bisection.
-
-    ``g`` can jump: a storage's discharge gates (minimum useful temperature, 0.5 K above the return)
-    open or close with the return it assumes, and ``h`` may then change sign without a root, where
-    substitution cycled forever between the two sides. The solver stops once the bracket is
-    narrower than the threshold: the return is then known to within the threshold, even if the mix
-    for it differs. (The jump first seen came from the storage's loop itself, feeding a pass the
-    outlet temperature of the previous one; fixed, but the gates can still flip.)
+    ``g(t)`` is the mix of its responders' returns for the flows it delivers when calculated with the
+    return ``t`` (a warmer return lets a power-capped producer push more flow to the responder it serves
+    last). The caller computes ``g`` for the return it tried and asks :meth:`next_guess` for the next one.
+    The root of ``h(t) = g(t) - t`` lies between the coldest and the warmest responder return: each pass
+    narrows that bracket and takes a secant step, replaced by a bisection when it leaves the bracket or the
+    bracket stops halving. ``g`` may jump (a storage's discharge gates), hence the stop on the bracket width.
 
     :param threshold_c: Converged once ``|g(t) - t|``, or the bracket around the root, is at most this (°C)
     """

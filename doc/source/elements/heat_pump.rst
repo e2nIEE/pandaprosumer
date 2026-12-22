@@ -280,23 +280,10 @@ The heat pump model includes several edge case handling mechanisms:
 Minimum Running and Stop Times
 ------------------------------
 
-``min_on_time_s`` and ``min_off_time_s`` prevent the heat pump from cycling. The heat pump is running at a
-time step if its compressor consumes power (:math:`P_\text{comp} > 0`) and stopped otherwise.
+``min_on_time_s`` and ``min_off_time_s`` work as for the gas boiler (see :ref:`gas_boiler_min_on_off_time`),
+the heat pump running when its compressor consumes power (:math:`P_\text{comp} > 0`).
 
-- **Minimum running time**: if the heat pump started at time step :math:`t_\text{start}`, it cannot stop at
-  a time step :math:`t` such that :math:`t - t_\text{start} < \text{min\_on\_time\_s}`. When the demand
-  drops to zero in this window, the compressor keeps running at ``min_p_comp_kw``, with the condenser temperature
-  lift of the previous time step; the surplus heat is dispatched according to ``overflow_strategy``.
-  A heat pump already running and asked for less than ``min_p_comp_kw`` is held at ``min_p_comp_kw`` anyway
-  (see the minimum power above), so this constraint only matters when the demand stops. If the temperatures make
-  it impossible to run (no lift between the evaporator inlet and the condenser outlet), the heat pump stops anyway.
-- **Minimum stop time**: if the heat pump stopped at time step :math:`t_\text{stop}`, it cannot restart at a
-  time step :math:`t` such that :math:`t - t_\text{stop} < \text{min\_off\_time\_s}`. In this window
-  the heat pump exchanges no heat and consumes no electricity, whatever the demand.
-
-With hourly time steps and ``min_on_time_s = min_off_time_s = 6 * 3600``, a heat pump started at 08:00 runs at
-least until 13:00 included and may stop at 14:00; a heat pump stopped at 14:00 stays off at least until 19:00
-included and may restart at 20:00.
-
-The state of the first time step of a run is assumed to have lasted long enough: only a start or a stop
-during the run locks the heat pump. The history is reset at the start of each ``run_timeseries``.
+- **Minimum running time**: when the demand drops to zero, the compressor is held at ``min_p_comp_kw`` with the
+  condenser temperature lift of the previous time step, the surplus heat being dispatched according to
+  ``overflow_strategy``. Without any lift between the evaporator inlet and the condenser outlet, it stops anyway.
+- **Minimum stop time**: the heat pump exchanges no heat and consumes no electricity, whatever the demand.

@@ -41,6 +41,7 @@ from pandaprosumer import (
     create_controlled_stratified_heat_storage,
     DFData,
 )
+from pandaprosumer.constants import TEMPERATURE_CONVERGENCE_THRESHOLD_C
 from pandaprosumer.mapping import GenericMapping, FluidMixMapping
 from pandaprosumer.run_time_series import run_timeseries
 
@@ -236,3 +237,41 @@ def test_shs_hp_demand_chain_converges():
     assert len(hp_df) == N_STEPS
     assert len(shs_df) == N_STEPS
     assert len(hd_df) == N_STEPS
+
+
+def test_full_tank_surplus_is_conserved_and_bypassed():
+    """
+    Once the tank is full, the heat pump surplus is bypassed to the demand (over-served) instead of vanishing:
+    the source and storage returns agree and q_cond equals q_received.
+    """
+    prosumer, period, _ = _build_prosumer()
+    run_timeseries(prosumer, period, verbose=False)
+
+    hp = prosumer.time_series.loc[0].data_source.df
+    shs = prosumer.time_series.loc[1].data_source.df
+    hd = prosumer.time_series.loc[2].data_source.df
+
+    q_cond = hp["q_cond_kw"].values
+    q_received = shs["q_received_kw"].values
+    q_uncovered = hd["q_uncovered_kw"].values
+    e_stored = shs["e_stored_kwh"].values
+
+    # (1) The source and the storage share one return pipe: equal return temperatures at every step
+    t_gap = np.abs(shs["t_received_out_c"].values - hp["t_cond_in_c"].values)
+    assert (t_gap <= 5 * TEMPERATURE_CONVERGENCE_THRESHOLD_C).all(), f"Per-step return gap (K): {np.round(t_gap, 4)}"
+
+    # (2) At the full-tank steps the demand is over-served and no energy is lost at either boundary
+    steady_full = q_uncovered < -50.0
+    assert steady_full.any(), f"q_uncovered={np.round(q_uncovered, 1)}"
+    assert np.allclose(q_cond[steady_full], q_received[steady_full], atol=1.0)
+    assert np.allclose(shs["q_delivered_kw"].values, hd["q_received_kw"].values, atol=1.0)
+
+    # (3) The surplus does not overheat the tank: its top never exceeds the feed, and once over-serving
+    #     begins it only tops up its last layers (what it cannot take within a step goes to the demand)
+    assert (shs["t_discharge_out_c"].values <= T_FEED_DEMAND_C + 0.1).all()
+    first_full = int(np.argmax(steady_full))
+    assert e_stored[-1] <= e_stored[first_full] * 1.01
+
+    # (4) Over the run the source energy is received by the storage within 1 % (a full-tank transition step
+    #     with the heat pump at min_p_comp_kw can carry a small, bounded gap)
+    assert abs(q_cond.sum() - q_received.sum()) <= 0.01 * q_cond.sum()

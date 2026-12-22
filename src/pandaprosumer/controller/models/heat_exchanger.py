@@ -8,12 +8,10 @@ from pandapipes import call_lib
 
 from pandaprosumer.controller.base import BasicProsumerController
 from pandaprosumer.controller.return_temperature import ReturnTemperatureSolver
-from pandaprosumer.constants import CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C, MAX_RERUN, HeatExchangerControl
+from pandaprosumer.constants import (CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C, MAX_RERUN, HeatExchangerControl,
+                                     WATER_FREEZING_POINT_C)
 from pandaprosumer.mapping import FluidMixMapping
 from pandaprosumer.library.heat_exchanger_utils import compute_temp
-
-#: Lowest secondary return the exchanger guesses when its feed is too cold for the requested outlet [°C]
-WATER_FREEZING_POINT_C = 0.
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +69,9 @@ class HeatExchangerController(BasicProsumerController):
         self.t_previous_1_out_c = np.nan
         self.t_previous_1_in_c = np.nan
         self.mdot_previous_1_kg_per_s = np.nan
+        # What the secondary asked on the step's first pass, and that step's time (see ``control_step``)
+        self._first_ask_time = None
+        self._first_ask = None
 
     # FixMe: Fix the mapping (generic or fluid mix) and how to handle _mdot_feedin_kg_per_s
     @property
@@ -174,11 +175,8 @@ class HeatExchangerController(BasicProsumerController):
 
     def _primary_mdot_kg_per_s(self, q_exchanged_w, t_1_in_c, t_1_out_c, mdot_1_kg_per_s):
         """
-        Primary mass flow carrying ``q_exchanged_w`` from ``t_1_in_c`` to ``t_1_out_c``, with the heat capacity
-        at the primary mean temperature: the one ``q_exchanged_kw`` is booked with. :func:`compute_temp` sizes
-        it with the capacity at the primary inlet (it does not know the outlet yet), 0.5 % higher for water
-        at 95 °C than at the 70 °C mean: the exchanger then booked 0.45 % less heat than its demands received.
-        Left as is when the primary does not cool (no exchange).
+        Primary mass flow carrying ``q_exchanged_w`` from ``t_1_in_c`` to ``t_1_out_c``, with the heat capacity at
+        the primary mean temperature (the one the heat is booked with). Left as is when the primary does not cool.
         """
         if t_1_in_c - t_1_out_c <= 0 or mdot_1_kg_per_s <= 0:
             return mdot_1_kg_per_s
@@ -288,8 +286,7 @@ class HeatExchangerController(BasicProsumerController):
                 mdot_1_kg_per_s = self._primary_mdot_kg_per_s(q_exchanged_w, t_1_in_c, t_1_out_c, mdot_1_kg_per_s)
 
         # Energy conservation at the exchanger boundary: if the primary side ended up with no
-        # flow, no heat can reach the secondary side either. Without this the responder (heat
-        # demand / storage) booked mdot_2 * cp * (t_2_out - t_2_in) while the exchanger booked 0.
+        # flow, no heat can reach the secondary side either.
         if mdot_1_kg_per_s < 1e-6:
             mdot_2_kg_per_s = 0.
             t_2_out_c = t_2_in_c
@@ -304,11 +301,6 @@ class HeatExchangerController(BasicProsumerController):
         heat to it: the secondary flow for which the forward calculation draws exactly ``mdot_1_kg_per_s``
         on the primary, found by dichotomy (the primary flow grows with the secondary one). Continuous with
         the forward calculation at the flow it asked: a primary barely short gives a secondary barely short.
-        The former reverse kept the primary outlet of the forward solution and solved the LMTD for the
-        secondary outlet with the heat the primary flow carries to it: not the inverse of the forward
-        calculation (a primary 0.03 % short gave a secondary outlet 2 K colder carrying 9 % more flow; with
-        the primary outlet pinned by ``min_delta_t_1_c``, a primary half short gave an outlet 19 K hotter
-        than asked).
 
         :param prosumer: The prosumer object
         :param t_2_out_c: The secondary output (hot feed pipe) temperature in °C
@@ -386,10 +378,9 @@ class HeatExchangerController(BasicProsumerController):
 
         t_out_2_required_c, t_in_2_required_c, mdot_tab_required_kg_per_s = self.t_m_to_deliver(prosumer)
         mdot_2_required_kg_per_s = sum(mdot_tab_required_kg_per_s)
-        if getattr(self, "_first_ask_time", None) != self.time:
-            # What the secondary asks on the step's first pass: on the next passes a demand fed too cold answers
-            # with its pass-through (no flow, return = feed), and the starved exchanger must still know what it was
-            # asked.
+        if self._first_ask_time != self.time:
+            # On the next passes a demand fed too cold answers with its pass-through (no flow, return = feed):
+            # a starved exchanger must still know what it was first asked.
             self._first_ask_time = self.time
             self._first_ask = (t_out_2_required_c, t_in_2_required_c, mdot_2_required_kg_per_s)
 
@@ -404,16 +395,10 @@ class HeatExchangerController(BasicProsumerController):
         too_cold_to_heat = False
         min_approach_c = min(self._get_element_param(prosumer, 'delta_t_hot_default_c'), 5)
         if t_1_in_c < t_out_2_required_c + min_approach_c:
-            # A feed too close to (or colder than) the requested outlet: the outlet slides down with the feed,
-            # keeping a hot-end approach of `min_approach_c`. Sliding only below the outlet left a feed a fraction
-            # of a degree above it with no approach at all: the LMTD then wants a barely cooled primary, i.e. a
-            # primary flow ten times its nominal one (a coupled network: 9.7 kg/s at 70.2 degC for a 70 degC outlet),
-            # which drained the network's heat in one hour and starved every substation the next.
-            # Once the outlet reaches the return, the return is only a guess keeping the secondary temperature
-            # difference -- a responder whose return is an outcome (a dry cooler) answers with the real one and
-            # reruns this exchanger -- bounded by the freezing point of water: unbounded, a cooled network drove
-            # it to -24 degC. An outlet landing on the return, or a feed too cold to heat water above the freezing
-            # point, exchanges nothing.
+            # Keep a hot-end approach of `min_approach_c` (without it the LMTD asks for a huge primary flow).
+            # Once the outlet reaches the return, guess the return keeping the secondary ΔT, bounded at freezing
+            # (a responder whose return is an outcome answers with the real one and reruns this exchanger).
+            # An outlet landing on the return exchanges nothing.
             t_out_2_lowered_c = t_1_in_c - min_approach_c
             if t_out_2_lowered_c < t_in_2_required_c:
                 t_in_2_required_c = max(t_in_2_required_c + t_out_2_lowered_c - t_out_2_required_c,
@@ -422,21 +407,13 @@ class HeatExchangerController(BasicProsumerController):
             too_cold_to_heat = t_out_2_required_c - t_in_2_required_c < 1e-3
 
         if mdot_2_required_kg_per_s < 1e-6 or abs(t_out_2_required_c - t_in_2_required_c) < 1e-3 or too_cold_to_heat:
-            # If the secondary mass flow is too low, no heat is exchanged.
-            # The secondary must then leave at its INLET temperature, not at the
-            # requested outlet: with the primary idle (mdot_1 = 0, q_exchanged = 0)
-            # a warm secondary would let the downstream demand book heat this
-            # exchanger never delivered (a 4 MW exchanger asked for 0.0006 K at
-            # 18.78 kg/s -> 0.049 kW created on the first step of an ON ramp).
+            # If the secondary mass flow is too low, no heat is exchanged: the secondary leaves at its
+            # inlet temperature, else the downstream demand books heat the exchanger never delivered.
             t_1_out_c = t_1_in_c
             mdot_1_kg_per_s = 0
-            t_out_2_asked_c, t_in_2_asked_c, mdot_2_asked_kg_per_s = getattr(
-                self, "_first_ask", (t_out_2_required_c, t_in_2_promised_c, mdot_2_required_kg_per_s))
+            t_out_2_asked_c, t_in_2_asked_c, mdot_2_asked_kg_per_s = self._first_ask
             if mdot_2_asked_kg_per_s >= 1e-6 and t_1_in_c < t_out_2_asked_c:
-                # Starved by a feed too cold to heat with: a substation's valve opens instead of closing, so
-                # the network still circulates (through the exchanger, unheated) and the plant sees the load.
-                # Closed, a cooled network drew no flow, a heat-led plant (a CHP) saw no demand and the network
-                # never warmed up again (a CHP off overnight stayed off all day).
+                # Starved: the valve stays open so the network still circulates and the plant sees the load.
                 mdot_1_kg_per_s = self._starved_primary_flow_kg_per_s(
                     prosumer, mdot_2_asked_kg_per_s, t_out_2_asked_c, t_in_2_asked_c)
             mdot_2_kg_per_s = mdot_2_required_kg_per_s
@@ -509,18 +486,13 @@ class HeatExchangerController(BasicProsumerController):
                                                                        overflow_strategy="dump_proportional")
 
                 rerun = False
-                if (len(self._get_mapped_responders(prosumer)) > 1
-                        and (abs(mdot_2_kg_per_s - mdot_2_required_kg_per_s) > 1e-9 or return_solver.started)):
-                    # If the heat exchanger does not deliver the required mass flow (short of it, or dumping a
-                    # surplus), its secondary return is the mix of what its responders give back for the flows
-                    # it delivers, each one returning the same temperature whatever flow it gets: rerun until
-                    # the return it is calculated with is that mix
-                    t_2_in_mixed_c, t_returns_c = self._mixed_return_temperature_c(prosumer, result_mdot_tab_kg_per_s,
-                                                                                   t_in_2_required_c)
-                    t_2_in_next_c = return_solver.next_guess(t_in_2_required_c, t_2_in_mixed_c, t_returns_c)
-                    if t_2_in_next_c is not None:
-                        t_in_2_required_c = t_2_in_next_c
-                        rerun = True
+                # Short of the requested flow, or dumping a surplus: the return is the responders' mix
+                t_2_in_next_c = self._next_return_c(prosumer, return_solver,
+                                                    abs(mdot_2_kg_per_s - mdot_2_required_kg_per_s) > 1e-9,
+                                                    result_mdot_tab_kg_per_s, t_in_2_required_c)
+                if t_2_in_next_c is not None:
+                    t_in_2_required_c = t_2_in_next_c
+                    rerun = True
 
             self._check(abs(mdot_2_kg_per_s - np.sum(result_mdot_tab_kg_per_s)) < 1e-3,
                         f"mdot_2_kg_per_s != sum(result_mdot_tab_kg_per_s) "

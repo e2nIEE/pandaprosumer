@@ -1,11 +1,6 @@
 """
-Solar collectors charging a stratified tank: the heat the collectors book is the heat the tank receives.
-
-Field case (a solar house, one-hour steps): collectors -> stratified tank -> floor heating, a gas
-boiler topping the floor heating up. The collectors computed their gain from the 30 degC ``inlet_temperature_C``
-input while the tank booked what it received from the water it really gave back (its ~19 degC bottom layer): the
-tank received 327 kWh from collectors that made 212 kWh, and the house's balance did not close (115 kWh short).
-The collectors now heat the water the tank gives back.
+Solar collectors -> stratified tank -> floor heating (a gas boiler topping it up), one-hour steps: the collectors
+heat the water the tank gives back, so the heat they book is the heat the tank receives.
 """
 import warnings
 
@@ -88,8 +83,7 @@ def test_the_tank_receives_what_the_collectors_make(solar_house):
     steady = (gain_kw > 25.0)
     assert steady.sum() >= 5
     assert received_kw[steady].to_numpy() == pytest.approx(gain_kw[steady].to_numpy(), rel=1e-3)
-    # Over the day, within the two threshold hours' mismatch (it was 115 kWh: the tank received 327 kWh from
-    # collectors that made 212 kWh)
+    # Over the day, within the two threshold hours' mismatch
     assert abs(received_kw.sum() - gain_kw.sum()) < 0.1 * gain_kw.sum()
 
 
