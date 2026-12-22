@@ -316,12 +316,8 @@ def create_stratified_heat_storage(prosumer,
         rate, which can exceed what the upstream producer can supply and trigger non-convergence. \
         Set this to a value within the upstream's capacity to keep the reapply loop bounded. [kg/s]
 
-        **t_charge_target_c** (float, default NaN) - Optional target temperature the storage \
-        requests from its upstream producer while charging. When unset (default NaN), the \
-        charging request follows the downstream demand's feed temperature — which keeps the \
-        tank pinned at the demand minimum and stores no margin. Set it to the producer's design \
-        outlet (e.g. an optimiser's constant condenser setpoint) so the tank charges toward its \
-        actual design top temperature. [C]
+        **t_charge_target_c** (float, default NaN) - Optional temperature requested from the upstream producer \
+        while charging, so the tank stores a margin above the demand's feed temperature; NaN disables. [C]
 
         **height_charge_in_m** (float, default None) - The height of the inlet charging point in m.
 
@@ -523,21 +519,14 @@ def create_dry_cooler(prosumer,
 
         **min_delta_t_air_c** (float, default 0) - Minimum air temperature difference [C]
 
-        **min_fan_speed_pct** (float, default NaN) - Minimum fan speed as a percentage of the nominal \
-            rotational speed [%]. Floors the reported fan speed (and hence, through the cube affinity \
-            law, the fan power) whenever the fans are energised but the heat-rejection duty would \
-            otherwise drive them below this speed. NaN disables the floor. Typical value 20-30. \
-            See :func:`create_controlled_dry_cooler` for the rationale.
+        **min_fan_speed_pct** (float, default NaN) - Minimum fan speed, % of n_nom_rpm, while rejecting heat; \
+            NaN disables [%]
 
-        **min_p_fan_kw** (float, default NaN) - Minimum electric power per energised fan [kW]. \
-            Floors the per-fan power once the bank is actually rejecting heat. NaN disables the floor.
+        **min_p_fan_kw** (float, default NaN) - Minimum power per fan while rejecting heat; NaN disables [kW]
 
-        **max_fan_speed_pct** (float, default NaN) - Maximum fan speed as a percentage of the nominal \
-            rotational speed [%]. Caps the reported fan speed (and hence the fan power) when the duty \
-            would otherwise drive the fans above this speed. NaN disables the cap. Typically 100.
+        **max_fan_speed_pct** (float, default NaN) - Maximum fan speed, % of n_nom_rpm; NaN disables [%]
 
-        **max_p_fan_kw** (float, default NaN) - Maximum electric power per energised fan [kW]. \
-            Caps the per-fan power. NaN disables the cap.
+        **max_p_fan_kw** (float, default NaN) - Maximum power per fan; NaN disables [kW]
 
         **name** (string, default None) - The name for this dry cooler
 

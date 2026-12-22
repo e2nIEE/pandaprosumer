@@ -210,12 +210,8 @@ class TestHeatExchanger:
                                                              FluidMixMapping.MASS_FLOW_KEY: pytest.approx(.3410815)}]
 
     def test_secondary_outlet_clamped_to_primary_inlet(self):
-        """Secondary outlet cannot exceed the primary inlet (thermodynamic limit).
-
-        A fixed-ΔT virtual demand may request t_2_out above the primary feed; the HX
-        must clamp t_2_out to t_1_in and derate q rather than report an above-source
-        outlet. Regression for the Paris-demo CPCU→BET overshoot (the DHN HX reported a
-        BET-side feed driving junction 10 to ~92 °C, above the 80 °C CPCU primary).
+        """
+        A secondary feed demanded above the primary inlet is capped at the primary inlet, and q with it.
         """
         prosumer = create_empty_prosumer_container()
         hx_params = {
@@ -232,14 +228,8 @@ class TestHeatExchanger:
         hx_controller.control_step(prosumer)
 
         t_2_out = hx_controller.step_results[0][6]
-        # The physical guarantee: secondary outlet never exceeds the primary inlet.
-        # (The exact settled value is model-internal: the clamp caps t_2_out at the
-        # 80 °C primary, then the min-Δt contract-shift relaxes it further — 75 °C
-        # here. Pre-fix it passed the demanded 95 °C straight through.)
-        assert t_2_out <= 80 + 1e-6, f"t_2_out {t_2_out} exceeds primary inlet 80 °C"
-        assert t_2_out < 95, "demanded 95 °C feed must not pass through unclamped"
-        # q is bounded by the clamped rise, not the demanded (95-17) one.
         q = hx_controller.step_results[0][0]
+        assert t_2_out <= 80 + 1e-6
         assert q <= 1.0 * 4.186 * (80 - 17) + 1e-6
 
     def test_controller_run_control_2demands(self):

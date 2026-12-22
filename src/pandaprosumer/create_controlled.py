@@ -730,28 +730,14 @@ def create_controlled_dry_cooler(prosumer,
 
            **min_delta_t_air_c** (float, default 0) - Minimum air temperature difference [C]
 
-           **min_fan_speed_pct** (float, default NaN) - Minimum fan speed as a percentage of the \
-               nominal rotational speed [%]. The fan affinity law makes the fan power scale with the \
-               cube of the air flow (and hence the speed), so when much more cooling capacity is \
-               engaged than the heat-rejection duty requires the computed fan power collapses toward \
-               ~0. A real fan bank cannot run arbitrarily slowly: this floors the reported speed (and \
-               therefore the power) while the fans are actually rejecting heat. NaN disables the \
-               floor. Typical value 20-30. Analogous to ``min_p_kw`` (electric boiler) and \
-               ``min_p_comp_kw`` (heat pump).
+           **min_fan_speed_pct** (float, default NaN) - Minimum fan speed, % of n_nom_rpm, while rejecting heat; \
+               NaN disables [%]
 
-           **min_p_fan_kw** (float, default NaN) - Minimum electric power per energised fan [kW]. \
-               Floors the per-fan power once the bank is actually rejecting heat. NaN disables the \
-               floor. Can be combined with ``min_fan_speed_pct`` (the larger floor wins).
+           **min_p_fan_kw** (float, default NaN) - Minimum power per fan while rejecting heat; NaN disables [kW]
 
-           **max_fan_speed_pct** (float, default NaN) - Maximum fan speed as a percentage of the \
-               nominal rotational speed [%]. When the duty exceeds the design point the affinity law \
-               sends the speed above nominal and the per-fan power above its rating; this caps the \
-               reported speed (and hence the power). NaN disables the cap. Typically 100.
+           **max_fan_speed_pct** (float, default NaN) - Maximum fan speed, % of n_nom_rpm; NaN disables [%]
 
-           **max_p_fan_kw** (float, default NaN) - Maximum electric power per energised fan [kW]. \
-               Caps the per-fan power. NaN disables the cap. Can be combined with ``max_fan_speed_pct`` \
-               (the smaller cap wins). Note the cap bounds the reported fan electricity only; it does \
-               not derate the heat actually rejected to the air.
+           **max_p_fan_kw** (float, default NaN) - Maximum power per fan; NaN disables [kW]
 
            **name** (string, default None) - The name for this dry cooler
 

@@ -258,8 +258,7 @@ class MappedController(Controller):
     @staticmethod
     def _resolve_mapped_controller(mapping_obj, controller_index, role):
         """
-        Resolve a controller object from a mapping endpoint, raising a clear
-        error if the referenced controller does not exist in the target network.
+        Return the controller object of a mapping endpoint, with a clear error if it does not exist.
 
         :param mapping_obj: The mapping object holding the responder network
         :param controller_index: The index of the controller to resolve
@@ -272,11 +271,8 @@ class MappedController(Controller):
         except KeyError:
             mapping_name = getattr(mapping_obj, "name", type(mapping_obj).__name__)
             existing = list(responder_net.controller.index) if hasattr(responder_net, "controller") else []
-            raise KeyError(
-                f"{mapping_name} references a {role} controller #{controller_index} that does "
-                f"not exist in its target network (existing controller indices: {existing}). "
-                f"The mapping was likely created with a wrong controller index."
-            )
+            raise KeyError(f"{mapping_name} references a {role} controller #{controller_index} that does not exist "
+                           f"in its target network (existing controller indices: {existing}).")
 
     def _get_mapped_responders(self, container, remove_duplicate=True):
         """
