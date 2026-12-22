@@ -135,7 +135,7 @@ def get_controller_order_energy_system(energy_system):
             continue
         nets = [net] * len(net.controller)
         comp_list += nets
-        controller_list += [net.controller.values]
+        controller_list += [net.controller[energy_system.controller.columns].values]
 
     for pros_name in energy_system['prosumer'].keys():
         prosumer = energy_system['prosumer'][pros_name]
@@ -147,7 +147,7 @@ def get_controller_order_energy_system(energy_system):
         controller['initial_run'] = False
         controller['recycle'] = False
         comp_list += prosumers
-        controller_list += [controller.values]
+        controller_list += [controller[energy_system.controller.columns].values]
 
     if not len(controller_list):
         # if no controllers are in the net, we have no levels and no order lists
