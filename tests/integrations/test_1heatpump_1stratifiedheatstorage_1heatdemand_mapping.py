@@ -129,19 +129,19 @@ class Test1HeatPump1StratifiedHeatStorage1HeatDemandMapping:
         shs_res_df = prosumer.time_series.loc[1].data_source.df
         hd_res_df = prosumer.time_series.loc[2].data_source.df
 
-        assert not np.isnan(hp_res_df).any().any()
-        assert not np.isnan(shs_res_df).any().any()
-        assert not np.isnan(hd_res_df).any().any()
-        assert_frame_equal(hp_res_df.sort_index(axis=1), hp_expected.sort_index(axis=1), check_dtype=False, atol=.01)
-        assert_frame_equal(shs_res_df[shs_expected.columns].sort_index(axis=1), shs_expected.sort_index(axis=1), check_dtype=False, atol=.01)
-        assert_frame_equal(hd_res_df.sort_index(axis=1), hd_expected.sort_index(axis=1), check_dtype=False, atol=.01)
-
         # The power-capped heat pump and the storage book the same heat, and the storage returns
         # the temperature the heat pump was promised, at every step
         np.testing.assert_allclose(shs_res_df.q_received_kw.values, hp_res_df.q_cond_kw.values, atol=0.5)
         running = hp_res_df.mdot_cond_kg_per_s.values > 1e-6
         t_gap_c = np.abs(hp_res_df.t_cond_in_c.values - shs_res_df.t_received_out_c.values)
         assert (t_gap_c[running] < 0.05).all(), f"promised vs actual return gap: {t_gap_c[running]}"
+
+        assert not np.isnan(hp_res_df).any().any()
+        assert not np.isnan(shs_res_df).any().any()
+        assert not np.isnan(hd_res_df).any().any()
+        assert_frame_equal(hp_res_df.sort_index(axis=1), hp_expected.sort_index(axis=1), check_dtype=False, atol=.01)
+        assert_frame_equal(shs_res_df[shs_expected.columns].sort_index(axis=1), shs_expected.sort_index(axis=1), check_dtype=False, atol=.01)
+        assert_frame_equal(hd_res_df.sort_index(axis=1), hd_expected.sort_index(axis=1), check_dtype=False, atol=.01)
 
     def test_mapping_bypass(self):
         """
