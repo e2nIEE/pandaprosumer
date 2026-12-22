@@ -4,6 +4,8 @@ CELSIUS_TO_K = NORMAL_TEMPERATURE
 #: Freezing point of water [°C]: the lowest water temperature the models accept or guess
 WATER_FREEZING_POINT_C = 0.
 TEMPERATURE_CONVERGENCE_THRESHOLD_C = 0.01
+# A required feed below the return by less than this is floating-point noise, not a real inversion [K]
+TEMPERATURE_NOISE_K = 1e-9
 # Latent heat of vaporization of water at ~30°C [J/kg], for adiabatic cooler water consumption
 LATENT_HEAT_VAPORIZATION_WATER_J_PER_KG = 2430e3
 MAX_RERUN = 20

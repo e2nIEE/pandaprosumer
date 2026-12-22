@@ -19,8 +19,8 @@ class StratifiedHeatStorageControllerData:
         Index of the period, default is None.
     input_columns : List[str]
         List of input column names. Both inputs are optional external dispatch
-        setpoints (e.g. from a MILP supervisor or an optimiser result replayed as a
-        time series). NaN (not mapped) or a negative value means "no setpoint":
+        setpoints (e.g. an optimised schedule mapped as a time series).
+        NaN (not mapped) or a negative value means "no setpoint":
         the storage's own charge/discharge logic applies for that timestep.
         ``0.0`` is a setpoint (force no charge / no discharge).
 
@@ -28,9 +28,9 @@ class StratifiedHeatStorageControllerData:
         mass flow actually received from upstream and ignored when the tank is full
         [kg/s].
 
-        **mdot_discharge_setpoint_kg_per_s** - Imposed discharge mass flow from the top
-        of the storage. Clamped to zero when the top layer is not warmer than the
-        demand return temperature [kg/s].
+        **mdot_discharge_setpoint_kg_per_s** - Imposed discharge mass flow through the
+        ``discharge_out`` connection (the top by default). Clamped to zero when that layer
+        is not warmer than the demand return temperature [kg/s].
 
     result_columns : List[str]
         List of result column names. Four flows are reported (received, charge,
@@ -47,9 +47,9 @@ class StratifiedHeatStorageControllerData:
         temperature [kg/s, °C, °C, kW].
 
         **mdot_discharge_kg_per_s / t_discharge_in_c / t_discharge_out_c / q_discharge_kw** -
-        Fluid pulled from the top of the storage to satisfy demand. ``t_discharge_in_c``
-        is the return temperature from downstream, ``t_discharge_out_c`` is the top
-        layer temperature [kg/s, °C, °C, kW].
+        Fluid drawn through the ``discharge_out`` connection (the top by default) to satisfy
+        demand. ``t_discharge_in_c`` is the return temperature from downstream,
+        ``t_discharge_out_c`` the mean temperature of the water drawn [kg/s, °C, °C, kW].
 
         **mdot_delivered_kg_per_s / t_delivered_in_c / t_delivered_out_c / q_delivered_kw** -
         Total fluid sent to downstream demand (discharge + bypass mixed). ``t_delivered_in_c``

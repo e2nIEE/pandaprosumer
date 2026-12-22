@@ -11,6 +11,7 @@ from pandaprosumer.create_controlled import create_controlled_plant_pump_couplin
 from pandaprosumer.energy_system.control.controller.coupling.plant_pump_coupling import (
     MAX_PLANT_WAIT_PASSES, PlantPumpCouplingControl, plant_heat_w, supply_temperature_k)
 from pandaprosumer.mapping import FluidMixMapping
+from tests.energy_system.pipe_nets import line_net
 
 CP = 4190.0
 
@@ -27,18 +28,8 @@ def test_the_pump_injects_the_plant_heat_capped_at_the_plant_temperature():
 
 
 def _plant_net():
-    """A circulation pump at an 85 degC setpoint feeding one 300 kW consumer, solved once."""
-    net = pandapipes.create_empty_network(fluid="water")
-    j0, j1, r1, r0 = (pandapipes.create_junction(net, pn_bar=6, tfluid_k=358.15) for _ in range(4))
-    pump = pandapipes.create_circ_pump_const_pressure(net, flow_junction=j0, return_junction=r0, p_flow_bar=6,
-                                                      plift_bar=1, t_flow_k=358.15, type="pt")
-    for a, b in ((j0, j1), (r1, r0)):
-        pandapipes.create_pipe_from_parameters(net, a, b, length_km=0.5, diameter_m=0.2, k_mm=0.01,
-                                               u_w_per_m2k=0.4, text_k=283.15)
-    pandapipes.create_heat_consumer(net, j1, r1, qext_w=300e3, controlled_mdot_kg_per_s=10)
-    pandapipes.set_user_pf_options(net, mode="bidirectional", ambient_temperature=283.15)
-    pandapipes.pipeflow(net)
-    return net, pump
+    """The shared one-consumer line network and its circulation pump (index 0)."""
+    return line_net(), 0
 
 
 def test_the_coupling_asks_the_plant_for_the_setpoint_on_the_network_return_flow():

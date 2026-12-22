@@ -1,34 +1,18 @@
 """
-Coupling of a DHN plant to the network's circulation pump that conserves the plant's heat.
+Coupling of a plant to the network's circulation pump that conserves the plant's heat.
 
-The circulation pump is the network's slack: it moves whatever flow the substations draw, at the supply
-temperature written into `t_flow_k`. `NetworkCouplingControl` writes the temperature of the water the plant
-heated. When the plant heats only part of the flow (a boiler at its maximum power), the pump still sent ALL
-the flow out at that temperature, and the heat of the part the plant did not heat came from nowhere.
-
-Here the pump injects the heat the plant produced, no more: the flow the plant does not take passes it at
-return temperature (a plant bypass), and the supply temperature is
+The pump injects the heat the plant produced, no more: the flow the plant does not take bypasses it at return
+temperature, so the supply temperature is
 
     t_flow = min(t_return + Q_plant / (mdot_network * cp), t_plant)
 
-capped at the temperature of the water the plant delivers: the network cannot be heated above its hottest
-source. A plant making more heat than the network flow can take (an electricity-led CHP in a mild hour) dumps
-the surplus, which shows as plant heat above the pump's heat.
+capped at the plant's outlet temperature (a surplus is dumped). The return temperature follows the supply within
+a step, so the supply temperature is iterated with the network solve (secant steps) until both agree; the plant
+is not run again, so stateful elements are not stepped twice. The plant is always asked for the pump's setpoint
+at creation: asking for the latest solved supply would ratchet the target down step after step.
 
-The colder supply may change the return temperature in the same step (short networks bring the water back
-within the hour), so the supply temperature is iterated with the network solve (the controller stays
-unconverged, which makes the control loop solve the network again) until both agree. The plant itself is
-not run again: its heat for the step is fixed, so stateful elements such as storages are not stepped twice.
-
-The heat is fixed on the first pass the plant has delivered on, not on the first pass of the step: a plant may
-need several passes of the control loop (a storage whose return misses the one it promised its sources re-runs
-them on the next pass and delivers nothing meanwhile). A plant that delivers nothing at all (out of service) is
-waited for `MAX_PLANT_WAIT_PASSES` passes, then gives no heat.
-
-The plant is always asked for the network's supply setpoint (the pump's `t_flow_k` at creation), not for the
-supply temperature of the latest solve: after a short step that one is the lower mixed temperature, and the
-target would ratchet down step after step. The network itself keeps the supply temperature it really had, so
-the return temperature the plant heats from is as close as possible to the one of the final solve.
+The heat is fixed on the first pass the plant delivers on (a plant may need several passes of the control
+loop); a plant that delivers nothing is waited for `MAX_PLANT_WAIT_PASSES` passes, then gives no heat.
 """
 
 import logging

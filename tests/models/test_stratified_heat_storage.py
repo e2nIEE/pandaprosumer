@@ -272,15 +272,9 @@ class TestStratifiedHeatStorage:
         assert shs_controller._get_stored_energy_kwh(22.5) == pytest.approx(e_in_kwh, .03)
 
     def test_bypass_iso_energy_no_overserve(self):
-        """While charging, the bypass stream that serves the demand must carry
-        EXACTLY the demand energy, even when the received (producer) temperature
-        is hotter than the demanded feed.
-
-        Regression guard for the iso-energy bypass fix: with a received stream at
-        65 C feeding a 58/51 C demand, the bypass mass flow must be sized on the
-        actual bypass ΔT (65−51), not (65−58). The buggy denominator delivered
-        ~2x the demand energy (q_delivered ≈ 2·q_demand → negative q_uncovered /
-        over-serve). q_delivered must match the demand energy, not double it.
+        """
+        While charging, the bypass to the demand carries exactly the demand energy, also when the received fluid
+        is hotter than the demand feed: its flow is sized on (t_received - t_return), not (t_received - t_feed).
         """
         prosumer = create_empty_prosumer_container()
         resol = 3600
@@ -294,7 +288,7 @@ class TestStratifiedHeatStorage:
                                                             **_default_argument())
         shs = prosumer.controller.iloc[shs_idx].object
 
-        t_recv_c, mdot_recv = 65.0, 1.0          # producer (e.g. HP at TcstCondOut)
+        t_recv_c, mdot_recv = 65.0, 1.0          # producer supplying above the demand feed
         t_feed_c, t_return_c, mdot_demand = 58.0, 51.0, 0.5
 
         shs.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY] = t_recv_c
@@ -309,12 +303,7 @@ class TestStratifiedHeatStorage:
         cp_kj = prosumer.fluid.get_heat_capacity(273.15 + (t_recv_c + t_return_c) / 2) / 1e3
         q_demand_kw = mdot_demand * cp_kj * (t_feed_c - t_return_c)
 
-        # Iso-energy: delivered energy == demand energy (within cp variation).
-        assert q_delivered == pytest.approx(q_demand_kw, rel=0.03), \
-            f"q_delivered {q_delivered:.3f} kW != demand {q_demand_kw:.3f} kW"
-        # And explicitly NOT the old ~2x over-serve.
-        assert q_delivered < 1.5 * q_demand_kw, \
-            f"over-serve regression: q_delivered {q_delivered:.3f} kW ~ 2x demand {q_demand_kw:.3f} kW"
+        assert q_delivered == pytest.approx(q_demand_kw, rel=0.03)
         # Bypass flow halved relative to the demand flow (ΔT ratio 7/14).
         assert mdot_delivered == pytest.approx(mdot_demand * (t_feed_c - t_return_c) / (t_recv_c - t_return_c), rel=0.03)
 
