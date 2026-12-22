@@ -138,10 +138,6 @@ class Test1HeatPump1StratifiedHeatStorage1HeatDemandMapping:
         Same test with Heat Pump, Stratified heat Storage and Heat Demand, but with the Heat Pump bypassing the SHS
         (low order direct mapping from the HeatPump directly to the heat Demand
         Should be equivalent to the previous test
-
-        Hour 5 re-baked: the heat pump now re-weights its condenser return by the flows it really delivers
-        down to TEMPERATURE_CONVERGENCE_THRESHOLD_C (it stopped at 1 K and booked 2.15 kW on a 20.4 degC
-        return nobody gave back); the tank then discharges as in hours 6-7.
         """
         prosumer = create_empty_prosumer_container()
         data = pd.DataFrame({"Tin_evap": [25] * 13,
