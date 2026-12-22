@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from pandaprosumer import create_empty_prosumer_container, create_period, create_controlled_stratified_heat_storage
-from pandaprosumer.controller.models.stratified_heat_storage import WATER_FREEZING_POINT_C
+from pandaprosumer.controller.models.fluid_mix_heat_storage import WATER_FREEZING_POINT_C
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
 
 T_FEED_C = 85.0

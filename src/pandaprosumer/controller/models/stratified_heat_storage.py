@@ -5,9 +5,7 @@ Module containing the StratifiedHeatStorageController class.
 import numpy as np
 
 from pandaprosumer.constants import CELSIUS_TO_K
-from pandaprosumer.controller.models.fluid_mix_heat_storage import (  # noqa: F401 (constants re-exported)
-    MIN_CHARGE_DELTA_T_K, MIN_USEFUL_MARGIN_K, WATER_FREEZING_POINT_C, FluidMixHeatStorageController,
-)
+from pandaprosumer.controller.models.fluid_mix_heat_storage import MIN_CHARGE_DELTA_T_K, FluidMixHeatStorageController
 from pandaprosumer.controller.models.shs_ports import (
     HEIGHT_PARAMS, PORTS, auto_discharge_layer, auto_inlet_layer, layer_at_height, mix_inverted_layers,
     parse_auto_ports, ports_resolution_in_time,
@@ -40,9 +38,13 @@ class StratifiedHeatStorageController(FluidMixHeatStorageController):
     :param stratified_heat_storage_object: The stratified heat storage object
     :param order: The order of the controller
     :param level: The level of the controller
-    :param init_soc: Initial state of charge
+    :param init_layer_temps_c: Initial layer temperatures (°C), bottom first, or one temperature for all the
+        layers; ``t_ext_c`` by default
+    :param plot: Keep the layers' history for debugging
+    :param bypass: Serve the demand straight from the received stream (else everything goes through the tank)
     :param in_service: The in-service status of the controller
     :param index: The index of the controller
+    :param name: The name of the controller
     :param kwargs: Additional keyword arguments
     """
 
@@ -119,21 +121,8 @@ class StratifiedHeatStorageController(FluidMixHeatStorageController):
             self.mdot_charge_tab_kg_per_s = []
             self.mdot_discharge_tab_kg_per_s = []
 
-    def _effective_max_dt_s(self, prosumer,
-                            mdot_charge_kg_per_s,
-                            mdot_discharge_kg_per_s,
-                            rho_kg_per_m3=None):
-        """Return the per-substep time-step used by the TVD solver.
-
-        - numeric -> use the pinned value unchanged.
-        - ``None`` / ``NaN`` (legacy default) -> use ``self.resol`` (no
-          sub-stepping). Preserves the historic behaviour of every test
-          that relied on the default.
-
-        ``mdot_charge_kg_per_s``, ``mdot_discharge_kg_per_s`` and
-        ``rho_kg_per_m3`` are accepted for forward-compatibility with a
-        future CFL-based auto-derivation; today they are unused.
-        """
+    def _effective_max_dt_s(self, prosumer):
+        """Sub-step of the layer solver (s): ``max_dt_s``, or the whole step when unset."""
         user_max_dt = self._get_element_param(prosumer, 'max_dt_s')
         if user_max_dt is None or (isinstance(user_max_dt, float) and np.isnan(user_max_dt)):
             return float(self.resol)
@@ -257,22 +246,6 @@ class StratifiedHeatStorageController(FluidMixHeatStorageController):
         return (charge_in == discharge_out and charge_out == discharge_in
                 and t_charge_in_c >= self._layer_temps_c[discharge_out] - 1e-9)
 
-    def _get_max_stored_energy_kwh(self, extraction_temp_c, t_charge_c):
-        """
-        Maximal storable energy E if charging at the temperature temp_charge_c.
-        Calculated by comparing a case with uniform temperature to the initial state. See equation (8) in the paper
-
-        :param extraction_temp_c: Useful Extraction temperature (only energy above this level is considered) (°C)
-        :param t_charge_c: Temperature charge (°C)
-        :return: Maximum storable energy E (kWh)
-        """
-        # 3.6e6 is the conversion factor from J to kWh
-        ret = sum([float(self.fluid.get_density(CELSIUS_TO_K + t_charge_c)) * self.A_m2 *
-                   float(self.fluid.get_heat_capacity(CELSIUS_TO_K + t_charge_c)) *
-                   (t_charge_c - self.init_layer_temps_c[z]) * self.dz_m
-                   for z in range(self.N_l) if t_charge_c >= extraction_temp_c - .1]) / 3.6e6
-        return ret
-
     def _exchange(self, prosumer, mdot_charge_kg_per_s, t_received_in_c, mdot_discharge_kg_per_s,
                   t_discharge_out_c, t_demand_in_c):
         """
@@ -285,10 +258,7 @@ class StratifiedHeatStorageController(FluidMixHeatStorageController):
         rho_kg_per_m3 = self.fluid.get_density(CELSIUS_TO_K + np.mean(self._layer_temps_c))
         t_ext_c = self._get_element_param(prosumer, 't_ext_c')
 
-        max_dt_s = self._effective_max_dt_s(prosumer,
-                                            mdot_charge_kg_per_s,
-                                            mdot_discharge_kg_per_s,
-                                            rho_kg_per_m3)
+        max_dt_s = self._effective_max_dt_s(prosumer)
 
         charge_in, charge_out, discharge_out, discharge_in = self._ports
         # The heat the split sized for the demand, on the top layer
