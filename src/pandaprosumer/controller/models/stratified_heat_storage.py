@@ -346,8 +346,8 @@ class StratifiedHeatStorageController(FluidMixHeatStorageController):
                                                        self.UN_w_per_m2k, self.resol, max_dt_s)
 
         self._check((self._layer_temps_c > 0).all(),
-                    f"the model has diverged - negative temperature in the storage, layers = {self._layer_temps_c}",
-                    prosumer)
+                    lambda: f"the model has diverged - negative temperature in the storage, layers = "
+                            f"{self._layer_temps_c}", prosumer)
 
         return mdot_discharge_kg_per_s, t_charge_out_c, t_discharge_out_c
 

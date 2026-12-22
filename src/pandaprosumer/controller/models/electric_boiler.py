@@ -231,9 +231,8 @@ class ElectricBoilerController(MinOnOffTimeMixin, BasicProsumerController):
         t_out_required_c, t_in_required_c, mdot_tab_required_kg_per_s = self.t_m_to_deliver(prosumer)
         mdot_required_kg_per_s = np.sum(mdot_tab_required_kg_per_s)
 
-        self._check(not np.isnan(t_out_required_c), "t_out_required_c is NaN", prosumer)
-        self._check(not np.isnan(t_in_required_c), "t_in_required_c is NaN", prosumer)
-        self._check(not np.isnan(mdot_required_kg_per_s).any(), "mdot_required_kg_per_s is NaN", prosumer)
+        self._check_not_nan(prosumer, t_out_required_c=t_out_required_c, t_in_required_c=t_in_required_c,
+                            mdot_required_kg_per_s=mdot_required_kg_per_s)
         if t_in_required_c - TEMPERATURE_NOISE_K <= t_out_required_c < t_in_required_c:
             # rounding noise of a fully-served responder (e.g. an upstream tank covered it): nothing left to heat
             t_out_required_c = t_in_required_c
@@ -314,8 +313,7 @@ class ElectricBoilerController(MinOnOffTimeMixin, BasicProsumerController):
                 else:
                     result_mdot_tab_kg_per_s = np.array([mdot_delivered_kg_per_s])
 
-        self._check(q_kw >= 0, f"q_kw is negative ({q_kw})", prosumer)
-        self._check(p_kw >= 0, f"p_kw is negative ({p_kw})", prosumer)
+        self._check_non_negative(prosumer, q_kw=q_kw, p_kw=p_kw)
 
         cp_fluid_kj_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_out_c + t_in_c) / 2) / 1000
         self._check_fluid_mix_balance(prosumer,

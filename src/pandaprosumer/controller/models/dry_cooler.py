@@ -417,9 +417,8 @@ class DryCoolerController(BasicProsumerController):
             # See ``tests/integrations/test_dry_cooler_infeasible_setpoint.py``.
             t_out_required_c = min(t_out_required_c_input, t_in_supplied_c)
 
-        self._check(not np.isnan(t_in_supplied_c), "t_in_supplied_c is NaN", prosumer)
-        self._check(not np.isnan(t_out_required_c), "t_out_required_c is NaN", prosumer)
-        self._check(not np.isnan(mdot_supplied_kg_per_s), "mdot_supplied_kg_per_s is NaN", prosumer)
+        self._check_not_nan(prosumer, t_in_supplied_c=t_in_supplied_c, t_out_required_c=t_out_required_c,
+                            mdot_supplied_kg_per_s=mdot_supplied_kg_per_s)
 
         (q_exchanged_kw, p_fans_kw, n_rpm, mdot_air_m3_per_h,
          mdot_air_kg_per_s, t_air_in_c, t_air_out_c,

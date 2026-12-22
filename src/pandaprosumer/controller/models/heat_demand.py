@@ -274,11 +274,9 @@ class HeatDemandController(BasicProsumerController):
             self.mdot_previous_in_kg_per_s = np.nan
             return
 
-        self._check(not np.isnan(self._t_in_c), "t_in_c is NaN", prosumer)
-        self._check(not np.isnan(t_feed_demand_c), "t_feed_demand_c is NaN", prosumer)
-        self._check(not np.isnan(t_return_demand_c), "t_return_demand_c is NaN", prosumer)
-        self._check(not np.isnan(q_demand_kw), "q_demand_kw is NaN", prosumer)
-        self._check(not np.isnan(mdot_demand_kg_per_s), "mdot_demand_kg_per_s is NaN", prosumer)
+        self._check_not_nan(prosumer, t_in_c=self._t_in_c, t_feed_demand_c=t_feed_demand_c,
+                            t_return_demand_c=t_return_demand_c, q_demand_kw=q_demand_kw,
+                            mdot_demand_kg_per_s=mdot_demand_kg_per_s)
 
         if self._t_in_c < t_return_demand_c:
             # A feed colder than the return cannot heat anything: the water passes through and leaves at the

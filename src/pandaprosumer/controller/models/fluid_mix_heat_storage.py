@@ -742,13 +742,13 @@ class FluidMixHeatStorageController(BasicProsumerController):
             mdot_received_kg_per_s = 0.0
         if np.isnan(t_received_in_c):
             self._check(mdot_received_kg_per_s == 0,
-                        f"t_received_in_c is NaN but mdot_received_kg_per_s is non-zero "
-                        f"({mdot_received_kg_per_s}) -- upstream initiator contract violation", prosumer)
+                        f"t_received_in_c is NaN but mdot_received_kg_per_s is non-zero ({mdot_received_kg_per_s})",
+                        prosumer)
             t_received_in_c = float(self._layer_temps_c[-1])
         if np.isnan(t_demand_in_c):
             self._check(mdot_demand_kg_per_s == 0,
-                        f"t_demand_in_c is NaN but mdot_demand_kg_per_s is non-zero "
-                        f"({mdot_demand_kg_per_s}) -- downstream demand contract violation", prosumer)
+                        f"t_demand_in_c is NaN but mdot_demand_kg_per_s is non-zero ({mdot_demand_kg_per_s})",
+                        prosumer)
             t_demand_in_c = float(self._layer_temps_c[0])
         self._resolve_ports(prosumer, t_received_in_c, t_demand_in_c, t_demand_out_c)
 

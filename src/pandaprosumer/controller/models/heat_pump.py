@@ -537,10 +537,9 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         t_cond_out_required_c, t_cond_in_required_c, mdot_tab_required_kg_per_s = self.t_m_to_deliver(prosumer)
         mdot_cond_required_kg_per_s = np.sum(mdot_tab_required_kg_per_s)
 
-        self._check(not np.isnan(mdot_cond_required_kg_per_s), "mdot_cond_required_kg_per_s is NaN", prosumer)
-        self._check(not np.isnan(t_cond_out_required_c), "t_cond_out_required_c is NaN", prosumer)
-        self._check(not np.isnan(t_cond_in_required_c), "t_cond_in_required_c is NaN", prosumer)
-        self._check(not np.isnan(self._t_evap_in_c), "t_evap_in_c is NaN", prosumer)
+        self._check_not_nan(prosumer, mdot_cond_required_kg_per_s=mdot_cond_required_kg_per_s,
+                            t_cond_out_required_c=t_cond_out_required_c,
+                            t_cond_in_required_c=t_cond_in_required_c, t_evap_in_c=self._t_evap_in_c)
         self._warn_if_t_evap_in_shadowed()
         self._check(t_cond_out_required_c >= t_cond_in_required_c, "t_cond_out_required_c < t_cond_in_required_c", prosumer)
         self._check(mdot_cond_required_kg_per_s >= 0, f"mdot_cond_kg_per_s is negative ({mdot_cond_required_kg_per_s})", prosumer)
@@ -701,12 +700,9 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
             "t_evap_out_c": t_evap_out_c,
         }
 
-        self._check(cop_hp >= 0, f"COP is negative ({cop_hp})", prosumer)
-        self._check(mdot_evap_kg_per_s >= 0, f"mdot_evap_kg_per_s is negative ({mdot_evap_kg_per_s})", prosumer)
-        self._check(mdot_cond_kg_per_s >= 0, f"mdot_cond_kg_per_s is negative ({mdot_cond_kg_per_s})", prosumer)
-        self._check(p_comp_kw >= 0, f"p_comp_kw is negative ({p_comp_kw})", prosumer)
-        self._check(q_cond_kw >= 0, f"q_cond_kw is negative ({q_cond_kw})", prosumer)
-        self._check(q_evap_kw >= 0, f"q_evap_kw is negative ({q_evap_kw})", prosumer)
+        self._check_non_negative(prosumer, cop_hp=cop_hp, mdot_evap_kg_per_s=mdot_evap_kg_per_s,
+                                 mdot_cond_kg_per_s=mdot_cond_kg_per_s, p_comp_kw=p_comp_kw,
+                                 q_cond_kw=q_cond_kw, q_evap_kw=q_evap_kw)
         max_t_cond_out_c = self._get_element_param(prosumer, 'max_t_cond_out_c')
         if not np.isnan(max_t_cond_out_c):
             self._check(t_cond_out_c <= max_t_cond_out_c, f"t_cond_out_c is higher than the maximum ({t_cond_out_c} > {max_t_cond_out_c})", prosumer)

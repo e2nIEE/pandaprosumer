@@ -396,10 +396,9 @@ class HeatExchangerController(BasicProsumerController):
         t_1_in_c = self._t_feed_in_c
         
 
-        self._check(not np.isnan(t_1_in_c), "t_1_in_c is NaN", prosumer)
-        self._check(not np.isnan(t_out_2_required_c), "t_out_2_required_c is NaN", prosumer)
-        self._check(not np.isnan(t_in_2_required_c), "t_in_2_required_c is NaN", prosumer)
-        self._check(not np.isnan(mdot_2_required_kg_per_s), "mdot_2_required_kg_per_s is NaN", prosumer)
+        self._check_not_nan(prosumer, t_1_in_c=t_1_in_c, t_out_2_required_c=t_out_2_required_c,
+                            t_in_2_required_c=t_in_2_required_c,
+                            mdot_2_required_kg_per_s=mdot_2_required_kg_per_s)
 
         t_in_2_promised_c = t_in_2_required_c
         too_cold_to_heat = False
@@ -558,12 +557,9 @@ class HeatExchangerController(BasicProsumerController):
             result_fluid_mix.append({FluidMixMapping.TEMPERATURE_KEY: t_2_out_c,
                                      FluidMixMapping.MASS_FLOW_KEY: mdot_kg_per_s})
 
-        self._check(t_2_out_c >= 0, f"t_2_out_c is negative ({t_2_out_c})", prosumer)
-        self._check(t_2_in_c >= 0, f"t_2_in_c is negative ({t_2_in_c})", prosumer)
-        self._check(t_1_out_c >= 0, f"t_1_out_c is negative ({t_1_out_c})", prosumer)
-        self._check(t_1_in_c >= 0, f"t_1_in_c is negative ({t_1_in_c})", prosumer)
-        self._check(mdot_2_kg_per_s >= 0, f"mdot_2_kg_per_s is negative ({mdot_2_kg_per_s})", prosumer)
-        self._check(mdot_1_kg_per_s >= 0, f"mdot_1_kg_per_s is negative ({mdot_1_kg_per_s})", prosumer)
+        self._check_non_negative(prosumer, t_2_out_c=t_2_out_c, t_2_in_c=t_2_in_c, t_1_out_c=t_1_out_c,
+                                 t_1_in_c=t_1_in_c, mdot_2_kg_per_s=mdot_2_kg_per_s,
+                                 mdot_1_kg_per_s=mdot_1_kg_per_s)
         self._check(t_1_out_c <= t_1_in_c, f"t_1_out_c > t_1_in_c ({t_1_out_c} > {t_1_in_c})", prosumer)
         self._check(t_2_out_c >= t_2_in_c, f"t_2_out_c < t_2_in_c ({t_2_out_c} < {t_2_in_c})", prosumer)
 

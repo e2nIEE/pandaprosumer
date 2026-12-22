@@ -41,15 +41,7 @@ class EnergyLeakWarning(UserWarning):
 
 
 class ControllerStateError(AssertionError):
-    """
-    Raised when a controller reaches a physically inconsistent state: a NaN input, a negative mass flow or
-    power, a feed colder than its return, a storage that diverged...
-
-    It replaces the bare ``assert`` statements of the controllers: unlike them it is still raised when Python
-    runs with ``-O``. It subclasses ``AssertionError`` so that code catching ``AssertionError`` keeps working.
-    Raise it through ``MappedController._check``, which adds the controller context to the message.
-    """
-    pass
+    """Inconsistent controller state; an AssertionError subclass that is still raised under ``python -O``."""
 
 
 class MappedController(Controller):
@@ -594,22 +586,30 @@ class MappedController(Controller):
 
     def _check(self, condition, message, container=None):
         """
-        Raise ControllerStateError if ``condition`` is false.
-
-        Use it instead of ``assert`` for the consistency checks of a controller: the message is prefixed with the
-        controller class, its name, the timestep and (if given) the prosumer, and the check still runs under
-        ``python -O``.
+        Raise ControllerStateError, with the controller context, if ``condition`` is false.
 
         :param condition: The condition that must hold
-        :param message: What is wrong, without the controller context (e.g. "t_out_c is NaN")
+        :param message: What is wrong (e.g. "t_out_c is NaN"), or a callable returning it, called only on failure
         :param container: The prosumer container, to name it in the message
         """
         if condition:
             return
+        if callable(message):
+            message = message()
         context = f"{self.name_class()} '{self.name}' at timestep {self.time}"
         if container is not None:
             context += f" in prosumer '{container.name}'"
         raise ControllerStateError(f"{context}: {message}")
+
+    def _check_not_nan(self, container, **values):
+        """:meth:`_check` that none of the keyword ``values`` (scalars or arrays) is NaN."""
+        for name, value in values.items():
+            self._check(not np.isnan(value).any(), f"{name} is NaN", container)
+
+    def _check_non_negative(self, container, **values):
+        """:meth:`_check` that each of the keyword ``values`` is >= 0."""
+        for name, value in values.items():
+            self._check(value >= 0, lambda: f"{name} is negative ({value})", container)
 
     def _check_fluid_mix_balance(self, container, q_kw, mdot_kg_per_s,
                                  t_out_c, t_in_c, result_mdot_tab_kg_per_s,

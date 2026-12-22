@@ -245,9 +245,8 @@ class GasBoilerController(MinOnOffTimeMixin, BasicProsumerController):
         t_out_required_c, t_in_required_c, mdot_tab_required_kg_per_s = self.t_m_to_deliver(prosumer)
         mdot_required_kg_per_s = np.sum(mdot_tab_required_kg_per_s)
 
-        self._check(not np.isnan(t_out_required_c), "t_out_required_c is NaN", prosumer)
-        self._check(not np.isnan(t_in_required_c), "t_in_required_c is NaN", prosumer)
-        self._check(not np.isnan(mdot_required_kg_per_s).any(), "mdot_required_kg_per_s is NaN", prosumer)
+        self._check_not_nan(prosumer, t_out_required_c=t_out_required_c, t_in_required_c=t_in_required_c,
+                            mdot_required_kg_per_s=mdot_required_kg_per_s)
         if t_in_required_c - TEMPERATURE_NOISE_K <= t_out_required_c < t_in_required_c:
             # rounding noise of a fully-served responder (e.g. an upstream tank covered it): nothing left to heat
             t_out_required_c = t_in_required_c
