@@ -1,30 +1,6 @@
-"""Cross-container energy-conservation test for a charge source -> SHS coupling.
-
-Root cause
-----------
-A charge source (HeatPump condenser here) delivers heat to the ``StratifiedHeatStorage``
-through a ``FluidMix`` coupling. The two containers share the same mass flow and
-feed temperature; the only degree of freedom is the *return* temperature of the shared pipe.
-
-The source heats the water from the return temperature it was handed via the
-SHS's demand contract (``t_keep_return_c``) up to the feed temperature, so it
-books ``q = mdot * cp * (t_feed - t_keep_return_c)``.
-
-The SHS, however, reports ``q_received = mdot * cp * (t_received_in -
-t_received_out)`` where ``t_received_out`` is its OWN internally-computed
-bottom-layer mixed return. The reapply loop reconciles ``t_received_out`` with
-``t_keep_return_c`` -- but its acceptance tolerance was the global
-``TEMPERATURE_CONVERGENCE_THRESHOLD_C``, historically 1 K, and it accepts on the
-first under-tolerance pass. That leftover return-temperature difference times
-``mdot * cp`` is a spurious energy that appears on the SHS side but not on the
-source side -- the two containers' result tables disagreed by up to ~1 K worth
-of power (tens of kW at the ECS charge mass flows).
-
-The fix tightens ``TEMPERATURE_CONVERGENCE_THRESHOLD_C`` (1 K -> 1e-2 K) so the
-reapply loop actually drives the two return temperatures together, conserving
-the boundary energy by the iteration itself -- no result-table post-hoc
-adjustment. The stagnation guard still bounds the loop when the fixed point is
-genuinely irreconcilable.
+"""
+A heat pump condenser and a stratified storage share one FluidMix pipe: q_cond must equal q_received at every step,
+which needs TEMPERATURE_CONVERGENCE_THRESHOLD_C tight enough to reconcile their return temperatures.
 """
 
 import numpy as np
@@ -52,18 +28,12 @@ TANK_H = 10.0
 TANK_R = 1.495
 T_EXT = 22.5
 MIN_USEFUL = 58.0
-# Nearly-full tank (bottom already at the demand feed) + a modest source cap.
-# This puts the source in the low-power / low-charge-mdot regime (q ~ 240 kW at
-# mdot ~ 8 kg/s),
-# where the return-temperature residual is largest RELATIVE to q (~7 %, tripping
-# check_couplings.py's 5 % tolerance). A high-power source hides the bug: the
-# same fixed ~0.1 K residual is negligible next to a 1500 kW duty.
+# Nearly-full tank and a small source (q ~ 240 kW at mdot ~ 8 kg/s): a return-temperature residual is largest
+# relative to q in this regime.
 INIT_BOTTOM_C = 58.0
 SOURCE_MAX_P_COMP_KW = 60.0
 
-# DHW loop window. A 58/51 demand leaves headroom to charge the tank toward
-# 65 C (t_charge_target_c), which produces the low-charge-mdot ramp steps where
-# the return-temperature residual is largest.
+# A 58/51 degC demand leaves headroom to charge the tank toward t_charge_target_c = 65 degC.
 T_FEED_DEMAND = 58.0
 T_RETURN_DEMAND = 51.0
 Q_DEMAND = 260.0
@@ -113,7 +83,7 @@ def _build_prosumer():
         "max_cop": 4.0,
     }
     hp_idx = create_controlled_heat_pump(
-        prosumer, level=1, order=0, period=period, name="hp_ecs", **hp_params
+        prosumer, level=1, order=0, period=period, name="hp_dhw", **hp_params
     )
 
     init_layer_temps_c = list(np.linspace(INIT_BOTTOM_C, 65.0, N_LAYERS))
@@ -131,7 +101,7 @@ def _build_prosumer():
         period=period,
         level=1,
         order=1,
-        name="shs_ecs",
+        name="shs_dhw",
     )
 
     hd_idx = create_controlled_heat_demand(
@@ -139,7 +109,7 @@ def _build_prosumer():
         level=1,
         order=2,
         period=period,
-        name="hd_ecs",
+        name="hd_dhw",
         t_feed_demand_c=T_FEED_DEMAND,
         t_return_demand_c=T_RETURN_DEMAND,
     )
@@ -162,17 +132,10 @@ def _build_prosumer():
 
 
 def test_source_q_equals_shs_q_received():
-    """The energy the HP condenser delivers must equal the energy the SHS
-    reports receiving, at every timestep.
-
-    Both quantities cross the SAME FluidMix boundary (same mass flow, same feed
-    temperature), so by conservation they are identical -- any difference is the
-    unreconciled iterative-coupling return-temperature residual this regression
-    guards against.
-    """
+    """The heat pump condenser power equals the power the storage receives, at every step."""
     prosumer, period, pos = _build_prosumer()
 
-    run_timeseries(prosumer, period, True)
+    run_timeseries(prosumer, period, verbose=False)
 
     hp_df = prosumer.time_series.loc[pos["hp"]].data_source.df
     shs_df = prosumer.time_series.loc[pos["shs"]].data_source.df
@@ -182,11 +145,7 @@ def test_source_q_equals_shs_q_received():
 
     diff = np.abs(q_cond - q_received)
     scale = np.maximum(np.abs(q_cond), np.abs(q_received))
-    # The two powers cross the SAME pipe (identical mdot and feed temp), so they
-    # are physically identical -- hold them to a tight absolute band plus a small
-    # relative term for cp-evaluation-temperature noise. This is far tighter than
-    # the 5 % check_couplings.py had to widen to; pre-fix the residual is ~7 % of
-    # q here (~18 kW at 240 kW), so this cleanly separates the two.
+    # Same mass flow and feed temperature: a tight absolute band plus a small relative term for cp noise
     tol = 1.0 + 0.005 * scale
 
     worst = int(np.argmax(diff))

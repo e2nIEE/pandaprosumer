@@ -61,9 +61,10 @@ class MappedController(Controller):
         """
         Initializes the BasicProsumerController.
         """
-        super().__init__(container, in_service, order, level, index, False,
-                         drop_same_existing_ctrl, True, overwrite,
-                         matching_params, **kwargs)
+        # pandapower >= 3.3 Controller rejects **kwargs, so they are not forwarded
+        super().__init__(container, name=name, in_service=in_service, order=order, level=level, index=index,
+                         recycle=False, drop_same_existing_ctrl=drop_same_existing_ctrl, initial_run=True,
+                         overwrite=overwrite, matching_params=matching_params)
 
         if getattr(container, "check_order", False):
             if isinstance(order, list):
@@ -258,8 +259,7 @@ class MappedController(Controller):
     @staticmethod
     def _resolve_mapped_controller(mapping_obj, controller_index, role):
         """
-        Resolve a controller object from a mapping endpoint, raising a clear
-        error if the referenced controller does not exist in the target network.
+        Return the controller object of a mapping endpoint, with a clear error if it does not exist.
 
         :param mapping_obj: The mapping object holding the responder network
         :param controller_index: The index of the controller to resolve
@@ -272,11 +272,8 @@ class MappedController(Controller):
         except KeyError:
             mapping_name = getattr(mapping_obj, "name", type(mapping_obj).__name__)
             existing = list(responder_net.controller.index) if hasattr(responder_net, "controller") else []
-            raise KeyError(
-                f"{mapping_name} references a {role} controller #{controller_index} that does "
-                f"not exist in its target network (existing controller indices: {existing}). "
-                f"The mapping was likely created with a wrong controller index."
-            )
+            raise KeyError(f"{mapping_name} references a {role} controller #{controller_index} that does not exist "
+                           f"in its target network (existing controller indices: {existing}).")
 
     def _get_mapped_responders(self, container, remove_duplicate=True):
         """
@@ -321,9 +318,8 @@ class MappedController(Controller):
         mappings = prosumer.mapping[prosumer.mapping["initiator"] == self.index].sort_values("order")
         responders = []
         for mapping_obj, responder in mappings[["object", "responder"]].itertuples(index=False):
-            # A mapping into another container (e.g. an electric output coupled to a
-            # pandapower net) indexes that container's controllers, not this prosumer's;
-            # and a network coupling has no heat to request anyway.
+            # A mapping into another container (e.g. a pandapower net) indexes that
+            # container's controllers, not this prosumer's.
             if getattr(mapping_obj, "responder_net", prosumer) is not prosumer:
                 continue
             responders.append(prosumer.controller.loc[responder]["object"])
@@ -362,6 +358,19 @@ class MappedController(Controller):
         else:
             return list_initiators
 
+    @staticmethod
+    def _controller_level(container, controller):
+        """
+        Returns the level of a controller in the controller table of a container.
+        The row is found by identity: ``==`` would match a distinct controller with the same parameters.
+
+        :param container: The container object
+        :param controller: The controller object
+        :return: The level of the controller
+        """
+        mask = [obj is controller for obj in container.controller.object]
+        return container.controller.loc[mask].level.values[0]
+
     def _get_mapped_initiators_on_same_level(self, container, remove_duplicate=True):
         """
         Returns a list of all the controllers for which this controller is the responder.
@@ -370,9 +379,9 @@ class MappedController(Controller):
         :return: List of mapped initiators
         """
         list_initiators = self._get_mapped_initiators(container, remove_duplicate)
-        self_level = container.controller.loc[container.controller.object == self].level.values[0]
+        self_level = self._controller_level(container, self)
 
-        list_initiators = [initiator for initiator in list_initiators if container.controller.loc[container.controller.object == initiator].level.values[0] == self_level]
+        list_initiators = [initiator for initiator in list_initiators if self._controller_level(container, initiator) == self_level]
 
         return list_initiators
 
@@ -386,12 +395,12 @@ class MappedController(Controller):
         # so they will be re-executed
         # FixMe: level can be an array, use 'in' instead
         for initiator in self._get_mapped_initiators(container):
-            initiator_level = container.controller.loc[container.controller.object == initiator].level.values[0]
-            self_level = container.controller.loc[container.controller.object == self].level.values[0]
+            initiator_level = self._controller_level(container, initiator)
+            self_level = self._controller_level(container, self)
             if initiator_level == self_level and initiator.applied:
                 initiator.applied = False
                 for initiator_initiator in initiator._get_mapped_initiators(container):
-                    initiator_initiator_level = container.controller.loc[container.controller.object == initiator_initiator].level.values[0]
+                    initiator_initiator_level = self._controller_level(container, initiator_initiator)
                     if initiator_initiator_level == initiator_level:
                         initiator.input_mass_flow_with_temp = {FluidMixMapping.TEMPERATURE_KEY: np.nan,
                                                                FluidMixMapping.MASS_FLOW_KEY: np.nan}
@@ -407,8 +416,8 @@ class MappedController(Controller):
         # Recursive unapply all the controllers for which this controller is the initiator
         # so they will be re-executed
         for responder in self._get_mapped_responders(container):
-            responder_level = container.controller.loc[container.controller.object == responder].level.values[0]
-            self_level = container.controller.loc[container.controller.object == self].level.values[0]
+            responder_level = self._controller_level(container, responder)
+            self_level = self._controller_level(container, self)
             if responder_level == self_level and responder.applied:
                 responder.applied = False
                 responder.input_mass_flow_with_temp = {FluidMixMapping.TEMPERATURE_KEY: np.nan,
