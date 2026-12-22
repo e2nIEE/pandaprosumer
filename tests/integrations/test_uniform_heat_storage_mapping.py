@@ -169,8 +169,7 @@ def test_tank_in_parallel_with_its_source(source, max_q_kw):
     charged by the source's surplus.
 
     A boiler under the 120 kW peak runs at its maximum power while the tank, near its charge temperature, returns
-    water above 70 °C: it stopped with ``Gas Boiler ...: did not converge after 20 iterations`` before the boilers
-    solved their return with :class:`ReturnTemperatureSolver`.
+    water above 70 °C: the boiler's return still converges.
     """
     dfs = _build_and_run(source=source, parallel=True, max_q_kw=max_q_kw)
     uhs, hd = dfs["uhs"], dfs["hd"]
