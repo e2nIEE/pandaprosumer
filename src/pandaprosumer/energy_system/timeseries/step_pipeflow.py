@@ -71,8 +71,8 @@ def _input_fingerprint(net):
     """
     Digest of every pipeflow input of the net (the declared input columns of each component table).
 
-    Called before every pipeflow, so it hashes the columns' numpy buffers directly: hashing the tables with
-    `pd.util.hash_pandas_object` cost about a sixth of a whole game run.
+    Called before every pipeflow, so it hashes the columns' numpy buffers directly (much faster than
+    `pd.util.hash_pandas_object`).
     """
     digest = hashlib.sha1()
     try:
@@ -131,7 +131,7 @@ class StepPipeflow:
         substeps, dt_s = self._substeps(net, kwargs) if transient else (1, None)
         loss_w = 0.0
         for substep in range(substeps):
-            if transient and dt_s is not None:
+            if dt_s is not None:
                 # pandapipes advances the net by dt from its current state on every transient call
                 kwargs = {**kwargs, "dt": dt_s, "simulation_time_step": step * substeps + substep + 1}
             pandapipes.pipeflow(net, **kwargs)

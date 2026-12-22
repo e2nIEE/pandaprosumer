@@ -73,11 +73,8 @@ class ChillerController(BasicProsumerController):
         """
         The cooling load in kW: the ``q_load_kw`` input when it is mapped, else what the responders ask for.
 
-        A chiller's responders are usually fed from its condenser (``q_cond_kw`` into a heat demand, a dry
-        cooler): what they ask for is heat, not cooling. Sizing the evaporator on it made the chiller cool
-        whatever its heat consumer wanted heated (a data centre's 75 kW of space heating became 75 kW of
-        cooling and 95 kW of condenser heat). With ``q_load_kw`` mapped, the cooling load drives the chiller
-        and the condenser heat follows from it.
+        A chiller's responders are usually fed from its condenser (a heat demand, a dry cooler): what they ask
+        for is heat, not cooling. With ``q_load_kw`` mapped, the condenser heat follows from the cooling load.
 
         :param prosumer: The prosumer object
         :return: Cooling load in kW

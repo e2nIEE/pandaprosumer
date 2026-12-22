@@ -22,9 +22,8 @@ not run again: its heat for the step is fixed, so stateful elements such as stor
 
 The heat is fixed on the first pass the plant has delivered on, not on the first pass of the step: a plant may
 need several passes of the control loop (a storage whose return misses the one it promised its sources re-runs
-them on the next pass and delivers nothing meanwhile). Fixing the heat on such a pass fixed it at 0 for the whole
-step: the network ran cold while the storage booked the heat it discharged. A plant that delivers nothing at all
-(out of service) is waited for `MAX_PLANT_WAIT_PASSES` passes, then gives no heat.
+them on the next pass and delivers nothing meanwhile). A plant that delivers nothing at all (out of service) is
+waited for `MAX_PLANT_WAIT_PASSES` passes, then gives no heat.
 
 The plant is always asked for the network's supply setpoint (the pump's `t_flow_k` at creation), not for the
 supply temperature of the latest solve: after a short step that one is the lower mixed temperature, and the

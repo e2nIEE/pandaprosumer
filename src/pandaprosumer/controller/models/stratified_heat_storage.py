@@ -6,7 +6,7 @@ import numpy as np
 
 from pandaprosumer.controller.base import BasicProsumerController
 from pandaprosumer.mapping import FluidMixMapping
-from pandaprosumer.constants import CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C
+from pandaprosumer.constants import CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C, WATER_FREEZING_POINT_C
 from pandaprosumer.controller.models.shs_ports import (
     HEIGHT_PARAMS, PORTS, auto_discharge_layer, auto_inlet_layer, layer_at_height, mix_inverted_layers,
     parse_auto_ports, plug_order, ports_resolution_in_time,
@@ -18,9 +18,6 @@ from pandaprosumer.controller.models.shs_ports import (
 MIN_USEFUL_MARGIN_K = 0.5
 #: Below this charge ΔT (target − bottom layer) the tank is full: it asks its source for no charge.
 MIN_CHARGE_DELTA_T_K = 0.5
-#: Lowest return the tank takes from its responders [°C]: a network not yet settled within a step can report
-#: liquid water below the freezing point (a cooled DHN, -7 °C), which the tank then takes at the freezing point.
-WATER_FREEZING_POINT_C = 0.
 
 
 class StratifiedHeatStorageController(BasicProsumerController):
@@ -280,15 +277,9 @@ class StratifiedHeatStorageController(BasicProsumerController):
         Discharge flow a forced discharge really gets, expressed as the split sizes discharges (on the top
         layer, ``t_discharge_out_c``): the heat the setpoint's MASS carries out of the tank over the step
         (plug flow from the top), capped at the heat the tank holds above ``min_useful_temp_c``
-        (``_usable_discharge_kgk``); 0 when the top is not warmer than the return.
-
-        A schedule can ask a discharge from a tank it already drained (the schedule is planned outside the
-        simulation). Taking the setpoint at the top layer's temperature over-promised that heat: the source
-        was asked only for the rest of the demand, and the plug flow then pushed out several times the
-        setpoint of lukewarm water to deliver it -- the supply fell far under the demand's feed temperature
-        and the network, whose flow the substations set, could not take the extra mass. Here the tank gives
-        what the scheduled mass of its real layers holds and the source is asked for the rest. The request
-        side (``_t_m_to_receive_init``) and the split (``_apply_setpoints``) MUST use this same flow.
+        (``_usable_discharge_kgk``); 0 when the top is not warmer than the return. The source is asked for
+        the rest of the demand. The request side (``_t_m_to_receive_init``) and the split
+        (``_apply_setpoints``) MUST use this same flow.
         """
         delta_t_discharge_c = t_discharge_out_c - t_demand_in_c
         if not delta_t_discharge_c > 0.5:
@@ -524,7 +515,7 @@ class StratifiedHeatStorageController(BasicProsumerController):
             e_demand_kgk = mdot_demand_kg_per_s * (t_demand_out_c - t_demand_in_c)
             mdot_discharge_kg_per_s = self._forced_discharge_mdot(prosumer, mdot_discharge_setpoint_kg_per_s,
                                                                   t_discharge_out_c, t_demand_in_c)
-            if delta_t_discharge_c > 0.5 and e_demand_kgk > 0:
+            if e_demand_kgk > 0:
                 e_residual_kgk = max(0.0, e_demand_kgk - mdot_discharge_kg_per_s * delta_t_discharge_c)
                 mdot_bypass_demand_kg_per_s = mdot_demand_kg_per_s * e_residual_kgk / e_demand_kgk
         # If the required feed downstream temperature is null, it means that there is no downstream mapped controller
@@ -625,6 +616,17 @@ class StratifiedHeatStorageController(BasicProsumerController):
         return (charge_in == discharge_out and charge_out == discharge_in
                 and t_charge_in_c >= self._layer_temps_c[discharge_out] - 1e-9)
 
+    def _short_circuit_flow(self, charge, heat, t_charge_in_c, t_demand_in_c):
+        """
+        Part of the ``charge`` (a mass or a mass flow) that short-circuits to the discharge (see
+        ``_short_circuits``): what carries ``heat`` (kg·K, or kg·K/s with a mass flow) from ``t_charge_in_c``
+        down to the demand's return ``t_demand_in_c``, at most the whole charge; 0 without a short circuit.
+        """
+        delta_t_c = t_charge_in_c - t_demand_in_c
+        if charge <= 0 or heat <= 0 or not delta_t_c > 1e-9 or not self._short_circuits(t_charge_in_c):
+            return 0.0
+        return min(charge, heat / delta_t_c)
+
     def _forced_charge_reapply_request(self, mdot_charge_setpoint_kg_per_s, forward_request,
                                        e_demand_kgk_per_s=0.0, t_demand_in_c=np.nan):
         """
@@ -642,12 +644,10 @@ class StratifiedHeatStorageController(BasicProsumerController):
         if np.isnan(t_in_c) or np.isnan(t_keep_prev_c) or not mdot_prev_kg_per_s > 0 or t_in_c - t_keep_prev_c <= 1e-9:
             return forward_request
         heat_kgk = mdot_prev_kg_per_s * (t_in_c - t_keep_prev_c) * self.resol
-        short_kg = 0.0
-        delta_t_short_c = t_in_c - t_demand_in_c
-        if self._short_circuits(t_in_c) and e_demand_kgk_per_s > 0 and delta_t_short_c > 1e-9:
-            short_kg = min(heat_kgk, e_demand_kgk_per_s * self.resol) / delta_t_short_c
-            short_kg = min(short_kg, mdot_charge_setpoint_kg_per_s * self.resol)
-            heat_kgk -= short_kg * delta_t_short_c
+        short_kg = self._short_circuit_flow(mdot_charge_setpoint_kg_per_s * self.resol,
+                                            min(heat_kgk, e_demand_kgk_per_s * self.resol), t_in_c, t_demand_in_c)
+        if short_kg > 0:
+            heat_kgk -= short_kg * (t_in_c - t_demand_in_c)
         net_kg = min(self._plug_flow_charge_mass_kg(heat_kgk, t_in_c),
                      mdot_charge_setpoint_kg_per_s * self.resol - short_kg) if heat_kgk > 0 else 0.0
         mass_kg = short_kg + net_kg
@@ -776,33 +776,12 @@ class StratifiedHeatStorageController(BasicProsumerController):
         """
         return self._layer_temps_c[self._ports[1]]
 
-    def _get_max_stored_energy_kwh(self, extraction_temp_c, t_charge_c):
-        """
-        Maximal storable energy E if charging at the temperature temp_charge_c.
-        Calculated by comparing a case with uniform temperature to the initial state. See equation (8) in the paper
-
-        :param extraction_temp_c: Useful Extraction temperature (only energy above this level is considered) (°C)
-        :param t_charge_c: Temperature charge (°C)
-        :return: Maximum storable energy E (kWh)
-        """
-        # 3.6e6 is the conversion factor from J to kWh
-        ret = sum([float(self.fluid.get_density(CELSIUS_TO_K + t_charge_c)) * self.A_m2 *
-                   float(self.fluid.get_heat_capacity(CELSIUS_TO_K + t_charge_c)) *
-                   (t_charge_c - self.init_layer_temps_c[z]) * self.dz_m
-                   for z in range(self.N_l) if t_charge_c >= extraction_temp_c - .1]) / 3.6e6
-        return ret
-
     def _get_remaining_capacity_kwh(self, extraction_temp_c, t_charge_c):
         """
         Heat (kWh) a charge at ``t_charge_c`` can still put into the tank: every layer colder than the charge
         brought up to it. Zero when the charge is not warmer than the useful extraction temperature (it would
-        store nothing usable).
-
-        Measured on the current layers, not as ``_get_max_stored_energy_kwh`` − ``_get_stored_energy_kwh``:
-        both count from the INITIAL layers and the second drops the layers under ``extraction_temp_c``, so a
-        tank that starts full (initial layers at the charge temperature, e.g. behind a CHP) and is drained
-        below its useful temperature read 0 − 0 = 0 kWh left: "full" for good, it never asked for a charge
-        again.
+        store nothing usable). Measured on the current layers, not from the initial ones, so a tank that
+        starts full and is drained asks for a charge again.
 
         :param extraction_temp_c: Useful extraction temperature (°C)
         :param t_charge_c: Charge temperature (°C)
@@ -1040,20 +1019,13 @@ class StratifiedHeatStorageController(BasicProsumerController):
         # The heat the split sized for the demand, on the top layer
         discharge_heat_kgk_per_s = mdot_discharge_kg_per_s * max(0.0, t_discharge_out_c - t_demand_in_c)
 
-        # Charging and discharging at once through the same connections (charge inlet = discharge outlet,
-        # charge outlet = discharge inlet), the common flow short-circuits the tank: the charge water goes
-        # straight to the demand, the demand's return straight back to the source; only the net flow crosses
-        # the layers. Booking each outlet as if the other stream did not exist (the discharge drawn from the
-        # start-of-step layers, colder than the charge entering the same layer) handed the demand lukewarm
-        # water while the layers were heated by the full charge: a game tank charged with 440 kW gave 140 kW
-        # at 51 degC to the network, its stored energy flat, ~300 kW lost every hour. Only a charge at least as
-        # warm as the outlet layer reaches the outlet straight: a colder one sinks into the tank.
-        mdot_short_kg_per_s = 0.0
-        delta_t_short_c = t_received_in_c - t_demand_in_c
-        if (self._short_circuits(t_received_in_c) and mdot_charge_kg_per_s > 0
-                and discharge_heat_kgk_per_s > 0 and delta_t_short_c > 1e-9):
-            mdot_short_kg_per_s = min(mdot_charge_kg_per_s, discharge_heat_kgk_per_s / delta_t_short_c)
-            discharge_heat_kgk_per_s -= mdot_short_kg_per_s * delta_t_short_c
+        # Charging and discharging at once through the same connections short-circuits the tank: the charge
+        # water goes straight to the demand, the demand's return straight back to the source; only the net flow
+        # crosses the layers (see ``_short_circuits``).
+        mdot_short_kg_per_s = self._short_circuit_flow(mdot_charge_kg_per_s, discharge_heat_kgk_per_s,
+                                                       t_received_in_c, t_demand_in_c)
+        if mdot_short_kg_per_s > 0:
+            discharge_heat_kgk_per_s -= mdot_short_kg_per_s * (t_received_in_c - t_demand_in_c)
         mdot_charge_net_kg_per_s = mdot_charge_kg_per_s - mdot_short_kg_per_s
 
         # What leaves the tank over the step (plug flow from the start-of-step layers), not the bottom / top
