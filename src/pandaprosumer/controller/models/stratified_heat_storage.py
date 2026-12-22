@@ -351,6 +351,10 @@ class StratifiedHeatStorageController(FluidMixHeatStorageController):
 
         return mdot_discharge_kg_per_s, t_charge_out_c, t_discharge_out_c
 
+    def _extra_result_values(self, prosumer):
+        """``t_mean_c``: the mass-weighted mean of the layer temperatures at the end of the step (°C)."""
+        return [float(np.average(self._layer_temps_c, weights=self._layer_masses_kg()))]
+
     def _record_step(self, t_received_in_c, t_demand_in_c, mdot_charge_kg_per_s, mdot_discharge_kg_per_s):
         """Used for debugging: keep the layers' history (``plot=True``)."""
         if self.plot:

@@ -107,7 +107,7 @@ the part of the received water sent straight to the demands.
     "q_delivered_kw", "Heat delivered to the demands (discharge and bypass)", "kW"
     "e_stored_kwh", "Heat stored compared to the initial tank temperature (negative when the tank is colder than it started)", "kWh"
     "e_usable_kwh", "Heat the demands can still draw: the tank's heat above their return while the tank is not colder than ``min_useful_temp_c`` minus 0.5 K, 0 otherwise", "kWh"
-    "t_tank_c", "Tank temperature at the end of the step", "°C"
+    "t_mean_c", "Tank temperature at the end of the step. The name is chosen for consistency with the :ref:`Stratified Heat Storage <stratified_heat_storage_element>`, where it is the mass-weighted mean of the layer temperatures", "°C"
     "q_loss_kw", "Mean heat lost through the wall over the step", "kW"
 
 Mapping

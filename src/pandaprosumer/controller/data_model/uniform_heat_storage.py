@@ -53,7 +53,8 @@ class UniformHeatStorageControllerData:
         **e_usable_kwh** - Heat the demand can still draw: the tank's heat above the demand return while the
         tank is not colder than ``min_useful_temp_c`` (minus 0.5 K), 0 otherwise [kWh]
 
-        **t_tank_c** - Tank temperature at the end of the step [°C]
+        **t_mean_c** - Tank temperature at the end of the step [°C]. Named for consistency with the
+        stratified heat storage, where it is the mass-weighted mean of the layer temperatures.
 
         **q_loss_kw** - Mean heat lost through the wall over the step [kW]
     """
@@ -68,5 +69,5 @@ class UniformHeatStorageControllerData:
         "mdot_discharge_kg_per_s", "t_discharge_in_c", "t_discharge_out_c", "q_discharge_kw",
         "mdot_delivered_kg_per_s", "t_delivered_in_c", "t_delivered_out_c", "q_delivered_kw",
         "e_stored_kwh", "e_usable_kwh",
-        "t_tank_c", "q_loss_kw",
+        "t_mean_c", "q_loss_kw",
     ])

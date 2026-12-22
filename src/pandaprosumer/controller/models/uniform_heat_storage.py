@@ -13,21 +13,24 @@ from pandaprosumer.controller.models.fluid_mix_heat_storage import (
 _BISECTION_ITER = 60
 
 
+def _bisect_increasing(f, target, high):
+    """Smallest ``x`` in ``[0, high]`` with ``f(x) >= target``, ``f`` increasing; ``high`` if ``f(high) <= target``."""
+    if f(high) <= target:
+        return high
+    low = 0.0
+    for _ in range(_BISECTION_ITER):
+        mid = (low + high) / 2
+        if f(mid) < target:
+            low = mid
+        else:
+            high = mid
+    return (low + high) / 2
+
+
 def mixed_tank_step(t_start_c, mass_kg, inflows, ua_kg_per_s, t_ext_c, dt_s):
     """
-    Exact solution of a fully mixed tank over a step with constant inflows.
-
-    Each inflow ``(mdot_kg_per_s, t_c)`` enters the tank and the same mass flow leaves it at the tank
-    temperature; the wall loses ``UA · (T − t_ext)``. With ``ua_kg_per_s = UA / cp`` the tank temperature
-    follows the linear ODE
-
-        M · dT/dt = Σ mdot_i · (t_i − T) + ua · (t_ext − T)
-
-    whose solution relaxes exponentially towards the mixing temperature
-    ``T_inf = (Σ mdot_i · t_i + ua · t_ext) / (Σ mdot_i + ua)`` with the rate ``b = (Σ mdot_i + ua) / M``.
-    Every outflow leaves at the tank temperature, so over the step it carries the time-mean temperature.
-    The energy balance ``M · (T_end − T_start) = dt · [Σ mdot_i · (t_i − T_mean) + ua · (t_ext − T_mean)]``
-    holds exactly, for any step length (no stability limit).
+    Exact solution of a fully mixed tank over a step with constant inflows, each leaving at the tank temperature,
+    and wall losses (see "Tank temperature over a step" in the uniform heat storage documentation).
 
     :param t_start_c: Tank temperature at the start of the step (°C)
     :param mass_kg: Mass of water in the tank (kg)
@@ -156,17 +159,7 @@ class UniformHeatStorageController(FluidMixHeatStorageController):
             t_out_c = self._outlet_c(mass_kg, not charge, t_inflow_c)
             return mass_kg * ((t_inflow_c - t_out_c) if charge else (t_out_c - t_inflow_c))
 
-        mass_max_kg = self._max_exchange_mass_kg(delta_t_c, charge)
-        if heat_kgk_of(mass_max_kg) <= heat_kgk:
-            return mass_max_kg
-        low, high = 0.0, mass_max_kg
-        for _ in range(_BISECTION_ITER):
-            mid = (low + high) / 2
-            if heat_kgk_of(mid) < heat_kgk:
-                low = mid
-            else:
-                high = mid
-        return (low + high) / 2
+        return _bisect_increasing(heat_kgk_of, heat_kgk, self._max_exchange_mass_kg(delta_t_c, charge))
 
     def _discharge_mass_for_heat_kg(self, heat_kgk, t_return_c):
         """Mass (kg) a discharge draws over a step to deliver ``heat_kgk`` (kg·K) above ``t_return_c``."""
@@ -209,13 +202,8 @@ class UniformHeatStorageController(FluidMixHeatStorageController):
         """
         Most mass (kg) a single stream ``delta_t_c`` away from the tank temperature pushes through the tank over
         a step, ``M · ln(ΔT / MIN_CHARGE_DELTA_T_K)``: the mass that brings the tank within
-        ``MIN_CHARGE_DELTA_T_K`` of the stream (without loss), 0 when it is already there.
-
-        A charge is also capped at the tank's mass, one tank volume per step (it then closes 1 − 1/e ≈ 63 % of
-        the gap; the next steps close the rest). Without that cap a tank a few kelvin under the charge
-        temperature asks its source for several tank volumes of water that come back almost as hot as they
-        left: a power-limited source serving the tank and a demand then iterates on a return close to its
-        own feed and does not converge.
+        ``MIN_CHARGE_DELTA_T_K`` of the stream (without loss), 0 when it is already there. A charge is capped at
+        one tank volume per step, so a nearly full tank does not ask for many volumes of water.
         """
         if delta_t_c <= MIN_CHARGE_DELTA_T_K:
             return 0.0
@@ -248,7 +236,6 @@ class UniformHeatStorageController(FluidMixHeatStorageController):
         :return: ``(mdot_discharge_kg_per_s, t_charge_out_c, t_discharge_out_c)``
         """
         t_start_c = self._t_tank_c
-        ua_w_per_k, t_ext_c = self._ua_w_per_k, self._t_ext_c
         ua_kg_per_s = self._ua_kg_per_s()
 
         mdot_charge_tank_kg_per_s = mdot_charge_kg_per_s
@@ -258,7 +245,7 @@ class UniformHeatStorageController(FluidMixHeatStorageController):
         def step(mdot_dch_kg_per_s):
             return mixed_tank_step(t_start_c, self._mass_kg,
                                    [(mdot_charge_tank_kg_per_s, t_received_in_c), (mdot_dch_kg_per_s, t_demand_in_c)],
-                                   ua_kg_per_s, t_ext_c, self.resol)
+                                   ua_kg_per_s, self._t_ext_c, self.resol)
 
         heat_kgk_per_s = mdot_discharge_kg_per_s * max(0.0, t_discharge_out_c - t_demand_in_c)
         mdot_discharge_tank_kg_per_s = 0.0
@@ -268,27 +255,19 @@ class UniformHeatStorageController(FluidMixHeatStorageController):
 
             mdot_cap_kg_per_s = max(mdot_discharge_kg_per_s,
                                     self._max_exchange_mass_kg(t_start_c - t_demand_in_c, charge=False) / self.resol)
-            if heat_out(mdot_cap_kg_per_s) <= heat_kgk_per_s:
-                mdot_discharge_tank_kg_per_s = mdot_cap_kg_per_s
-            else:
-                low, high = 0.0, mdot_cap_kg_per_s
-                for _ in range(_BISECTION_ITER):
-                    mid = (low + high) / 2
-                    if heat_out(mid) < heat_kgk_per_s:
-                        low = mid
-                    else:
-                        high = mid
-                mdot_discharge_tank_kg_per_s = (low + high) / 2
+            mdot_discharge_tank_kg_per_s = _bisect_increasing(heat_out, heat_kgk_per_s, mdot_cap_kg_per_s)
 
-        t_end_c, t_mean_c = step(mdot_discharge_tank_kg_per_s)
+        t_end_c, t_step_mean_c = step(mdot_discharge_tank_kg_per_s)  # end of the step, mean over the step
         assert t_end_c > 0, (f"Uniform heat storage {self.name}: the tank temperature fell to {t_end_c} °C "
                              f"at timestep {self.time}")
         self._layer_temps_c = [t_end_c]
-        self._q_loss_kw = ua_w_per_k * (t_mean_c - t_ext_c) / 1e3
+        self._q_loss_kw = self._ua_w_per_k * (t_step_mean_c - self._t_ext_c) / 1e3
 
-        t_charge_out_c = t_mean_c if mdot_charge_tank_kg_per_s > 0 or mdot_charge_kg_per_s <= 0 else t_received_in_c
-        t_discharge_out_c = t_mean_c if mdot_discharge_tank_kg_per_s > 0 else t_start_c
+        passes_by = mdot_charge_kg_per_s > 0 and mdot_charge_tank_kg_per_s <= 0  # a charge colder than the tank
+        t_charge_out_c = t_received_in_c if passes_by else t_step_mean_c
+        t_discharge_out_c = t_step_mean_c if mdot_discharge_tank_kg_per_s > 0 else t_start_c
         return mdot_discharge_tank_kg_per_s, t_charge_out_c, t_discharge_out_c
 
     def _extra_result_values(self, prosumer):
+        """``t_mean_c`` (the tank temperature at the end of the step) and ``q_loss_kw``."""
         return [self._t_tank_c, self._q_loss_kw]

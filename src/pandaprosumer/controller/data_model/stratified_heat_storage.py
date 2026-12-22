@@ -61,6 +61,9 @@ class StratifiedHeatStorageControllerData:
         **e_usable_kwh** - The heat the demand can still draw: the layers not colder than
         ``min_useful_temp_c`` (minus ``MIN_USEFUL_MARGIN_K``), above the demand's return [kWh]
 
+        **t_mean_c** - Mean temperature of the tank at the end of the step: the mass-weighted mean of the
+        layer temperatures [°C]
+
     """
     element_index: List[int]
     element_name: str = 'stratified_heat_storage'
@@ -73,4 +76,5 @@ class StratifiedHeatStorageControllerData:
         "mdot_discharge_kg_per_s", "t_discharge_in_c", "t_discharge_out_c", "q_discharge_kw",
         "mdot_delivered_kg_per_s", "t_delivered_in_c", "t_delivered_out_c", "q_delivered_kw",
         "e_stored_kwh", "e_usable_kwh",
+        "t_mean_c",
     ])
