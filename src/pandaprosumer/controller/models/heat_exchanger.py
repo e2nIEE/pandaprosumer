@@ -174,11 +174,8 @@ class HeatExchangerController(BasicProsumerController):
 
     def _primary_mdot_kg_per_s(self, q_exchanged_w, t_1_in_c, t_1_out_c, mdot_1_kg_per_s):
         """
-        Primary mass flow carrying ``q_exchanged_w`` from ``t_1_in_c`` to ``t_1_out_c``, with the heat capacity
-        at the primary mean temperature: the one ``q_exchanged_kw`` is booked with. :func:`compute_temp` sizes
-        it with the capacity at the primary inlet (it does not know the outlet yet), 0.5 % higher for water
-        at 95 °C than at the 70 °C mean: the exchanger then booked 0.45 % less heat than its demands received.
-        Left as is when the primary does not cool (no exchange).
+        Primary mass flow carrying ``q_exchanged_w`` from ``t_1_in_c`` to ``t_1_out_c``, with the heat capacity at
+        the primary mean temperature (the one the heat is booked with). Left as is when the primary does not cool.
         """
         if t_1_in_c - t_1_out_c <= 0 or mdot_1_kg_per_s <= 0:
             return mdot_1_kg_per_s
@@ -304,11 +301,6 @@ class HeatExchangerController(BasicProsumerController):
         heat to it: the secondary flow for which the forward calculation draws exactly ``mdot_1_kg_per_s``
         on the primary, found by dichotomy (the primary flow grows with the secondary one). Continuous with
         the forward calculation at the flow it asked: a primary barely short gives a secondary barely short.
-        The former reverse kept the primary outlet of the forward solution and solved the LMTD for the
-        secondary outlet with the heat the primary flow carries to it: not the inverse of the forward
-        calculation (a primary 0.03 % short gave a secondary outlet 2 K colder carrying 9 % more flow; with
-        the primary outlet pinned by ``min_delta_t_1_c``, a primary half short gave an outlet 19 K hotter
-        than asked).
 
         :param prosumer: The prosumer object
         :param t_2_out_c: The secondary output (hot feed pipe) temperature in °C
@@ -511,18 +503,13 @@ class HeatExchangerController(BasicProsumerController):
                                                                        overflow_strategy="dump_proportional")
 
                 rerun = False
-                if (len(self._get_mapped_responders(prosumer)) > 1
-                        and (abs(mdot_2_kg_per_s - mdot_2_required_kg_per_s) > 1e-9 or return_solver.started)):
-                    # If the heat exchanger does not deliver the required mass flow (short of it, or dumping a
-                    # surplus), its secondary return is the mix of what its responders give back for the flows
-                    # it delivers, each one returning the same temperature whatever flow it gets: rerun until
-                    # the return it is calculated with is that mix
-                    t_2_in_mixed_c, t_returns_c = self._mixed_return_temperature_c(prosumer, result_mdot_tab_kg_per_s,
-                                                                                   t_in_2_required_c)
-                    t_2_in_next_c = return_solver.next_guess(t_in_2_required_c, t_2_in_mixed_c, t_returns_c)
-                    if t_2_in_next_c is not None:
-                        t_in_2_required_c = t_2_in_next_c
-                        rerun = True
+                # Short of the requested flow, or dumping a surplus: the return is the responders' mix
+                t_2_in_next_c = self._next_return_c(prosumer, return_solver,
+                                                    abs(mdot_2_kg_per_s - mdot_2_required_kg_per_s) > 1e-9,
+                                                    result_mdot_tab_kg_per_s, t_in_2_required_c)
+                if t_2_in_next_c is not None:
+                    t_in_2_required_c = t_2_in_next_c
+                    rerun = True
 
             assert abs(mdot_2_kg_per_s - np.sum(result_mdot_tab_kg_per_s)) < 1e-3, \
                 (f"Heat Exchanger {self.name} mdot_2_kg_per_s != sum(result_mdot_tab_kg_per_s) "

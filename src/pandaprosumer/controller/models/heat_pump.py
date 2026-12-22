@@ -609,17 +609,12 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
                                                                    overflow_strategy=overflow_strategy)
 
             rerun = False
-            if (len(self._get_mapped_responders(prosumer)) > 1
-                    and (mdot_cond_kg_per_s < mdot_cond_required_kg_per_s or return_solver.started)):
-                # If the heat pump is not able to deliver the required mass flow, its condenser return is the
-                # mix of what its responders give back for the flows it delivers, each one returning the same
-                # temperature whatever flow it gets: rerun until the return it is calculated with is that mix
-                t_cond_in_mixed_c, t_returns_c = self._mixed_return_temperature_c(prosumer, result_mdot_tab_kg_per_s,
-                                                                                  t_cond_in_required_c)
-                t_cond_in_next_c = return_solver.next_guess(t_cond_in_required_c, t_cond_in_mixed_c, t_returns_c)
-                if t_cond_in_next_c is not None:
-                    t_cond_in_required_c = t_cond_in_next_c
-                    rerun = True
+            t_cond_in_next_c = self._next_return_c(prosumer, return_solver,
+                                                   mdot_cond_kg_per_s < mdot_cond_required_kg_per_s,
+                                                   result_mdot_tab_kg_per_s, t_cond_in_required_c)
+            if t_cond_in_next_c is not None:
+                t_cond_in_required_c = t_cond_in_next_c
+                rerun = True
 
         # After merit-order capping, ensure mass and energy balance at the interface.
         # If the effective condenser mass flow differs from what the model used, re-run the

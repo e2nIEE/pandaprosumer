@@ -433,8 +433,6 @@ class FluidMixHeatStorageController(BasicProsumerController):
             t_required_in_c = max(t_required_in_c, float(t_charge_target_c))
 
         self._resolve_ports(prosumer, t_required_in_c, t_demand_in_c, t_demand_out_c)
-        # TODO: Is the return temp the bottom layer temp or the responders' t_return ?
-        t_charge_out_c = self._t_charge_out
 
         # If the storage is full -> do not required heat from upstream for charging
         if self._is_tank_full(prosumer, t_required_in_c, mdot_demand_kg_per_s):
@@ -443,10 +441,9 @@ class FluidMixHeatStorageController(BasicProsumerController):
             if np.isnan(self.t_previous_out_charge_c) or not np.isnan(mdot_charge_setpoint_kg_per_s):
                 return forward_request
             # A source that delivered more than this bypass (held at its minimum) is re-asked, like a charging
-            # tank's source, for what it delivered at the return its surplus gives back (_reapply_request):
-            # returning the forward request here promised the demanded return whatever it delivered
+            # tank's source, for what it delivered at the return its surplus gives back (_reapply_request)
             return self._reapply_request(prosumer, t_demand_out_c, t_demand_in_c, mdot_bypass_demand_kg_per_s,
-                                         t_charge_out_c, forward_request)
+                                         self._t_charge_out, forward_request)
 
         if not np.isnan(mdot_charge_setpoint_kg_per_s):
             # Forced charge: ask upstream for exactly that (the cap below still applies).
@@ -645,11 +642,8 @@ class FluidMixHeatStorageController(BasicProsumerController):
             mdot_bypass_kg_per_s = 0.0
             t_bypass_return_c = t_demand_in_c
             if delta_t_bypass_c > 1e-9:
-                # A source held at its minimum delivers more than the demands ask for: the split dumps the
-                # surplus on the last demand, so the return is their mix for those flows, and that return sets
-                # the mass the delivered energy carries, hence the surplus: the same fixed point a capped
-                # producer solves for its return. Promised at the demanded mix (46.9 °C for 53.5 °C given
-                # back), the source booked 10 kW of a 50 kW bypass that its demands never saw.
+                # A source held at its minimum delivers more than the demands ask for: the surplus goes to the
+                # last demand, so the return is their mix for those flows, which sets the bypass flow (fixed point)
                 return_solver = ReturnTemperatureSolver()
                 for _ in range(MAX_RERUN):
                     cp_bypass_j_per_kgk = float(self.fluid.get_heat_capacity(
@@ -1002,11 +996,8 @@ class FluidMixHeatStorageController(BasicProsumerController):
         assert t_demand_in_c >= 0, f"Storage {self.name} t_demand_in_c is negative ({t_demand_in_c}) for timestep {self.time} in prosumer {prosumer.name}"
 
         layer_temp_init_c = self._layer_temps_c.copy()
-        # Every pass starts from the tank as it is, not from the previous pass's outcome: the discharge is
-        # sized on the outlet layer's temperature, and handing a pass the plug-flow outlet temperature the
-        # previous one delivered (colder than the top layer when the tank drains over the step) switched the
-        # sizing between its mixing and its energy formula every pass (0.01 kg/s then 0.5 kg/s for a 0.05 K
-        # change of the return: no fixed point for the return, 9 kW off the balance with the demands)
+        # Every pass starts from the tank as it is, not from the previous pass's outlet temperature: otherwise
+        # the discharge sizing can switch formula between passes and the return has no fixed point
         t_discharge_out_init_c = t_discharge_out_c
 
         return_solver = ReturnTemperatureSolver()
@@ -1042,24 +1033,19 @@ class FluidMixHeatStorageController(BasicProsumerController):
                                                                    overflow_strategy="dump_on_last")
 
             rerun = False
-            if (len(self._get_mapped_responders(prosumer)) > 1
-                    and (abs(mdot_delivered_kg_per_s - mdot_demand_kg_per_s) > 1e-9 or return_solver.started)):
-                # If the storage does not deliver the required mass flow (short of it, or dumping a surplus on
-                # the last demand), the return of its demands is the mix of what they give back for the flows
-                # it delivers, each one returning the same temperature whatever flow it gets: rerun until the
-                # return it is calculated with is that mix
-                t_return_mixed_c, t_returns_c = self._mixed_return_temperature_c(prosumer, result_mdot_tab_kg_per_s,
-                                                                                 t_demand_in_c)
-                t_return_next_c = return_solver.next_guess(t_demand_in_c, t_return_mixed_c, t_returns_c)
-                if t_return_next_c is not None:
-                    if nb_runs >= MAX_RERUN:
-                        logger.warning(
-                            f"Storage {self.name}: return of its demands not converged after {MAX_RERUN} iterations "
-                            f"({t_demand_in_c:.3f} °C calculated, {t_return_mixed_c:.3f} °C given back) at "
-                            f"timestep {self.time} in prosumer {prosumer.name}")
-                    else:
-                        t_demand_in_c = t_return_next_c
-                        rerun = True
+            # Short of the requested flow, or dumping a surplus on the last demand: the return is the demands' mix
+            t_return_next_c = self._next_return_c(prosumer, return_solver,
+                                                  abs(mdot_delivered_kg_per_s - mdot_demand_kg_per_s) > 1e-9,
+                                                  result_mdot_tab_kg_per_s, t_demand_in_c)
+            if t_return_next_c is not None:
+                if nb_runs >= MAX_RERUN:
+                    logger.warning(
+                        f"Storage {self.name}: return of its demands not converged after {MAX_RERUN} iterations "
+                        f"({t_demand_in_c:.3f} °C calculated, {t_return_next_c:.3f} °C next) at "
+                        f"timestep {self.time} in prosumer {prosumer.name}")
+                else:
+                    t_demand_in_c = t_return_next_c
+                    rerun = True
 
         self.last_result = {
             "mdot_received_kg_per_s": mdot_received_kg_per_s,

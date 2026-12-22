@@ -206,12 +206,8 @@ Assuming no heat losses, we then derive :math:`\dot{m}_1` given that
     secondary inlet, :math:`T_{1_\text{out}} \to T_{2_\text{in}}`.
 
 .. note::
-    The dichotomy solving :math:`a X + \ln(1 - X) = 0` brackets the root on each side of :math:`X = 0`.
-    For :math:`0 < a < 1` it was run as on a decreasing function and stopped on the bracket's edge
-    :math:`X = (a - 1) / a` instead of the root: the primary left colder than the LMTD allows (85 °C to
-    60.6 °C instead of 63.4 °C for a secondary heated from 53 °C to 80 °C). The bracket is now widened until
-    the function changes sign, so the root is found down to :math:`a \approx 0.02` (a fixed edge missed it
-    below :math:`a = 0.27`). ``tests/models/test_heat_exchanger_reverse.py``.
+    The dichotomy solving :math:`a X + \ln(1 - X) = 0` widens its bracket until the function changes sign,
+    so the root is found for any :math:`a > 0`.
 
 .. note::
     :math:`X > 1` would mean :math:`\Delta T_\text{cold} < 0`, so :math:`T_{1_\text{out}} < T_{2_\text{in}}`,
@@ -246,8 +242,7 @@ solving for :math:`T_{1_\text{out}}`.
 cannot heat the secondary to the outlet it asks: no exchange on either side,
 :math:`T_{1_\text{out}} = T_{1_\text{in}}`, :math:`\dot{m}_1 = \dot{m}_2 = 0`. ``control_step`` lowers the
 outlet first (see *Demand contract shift*), so this is reached only through ``t_m_to_receive_for_t``, which
-asks for the outlet as is. (The LMTD equation has no root for :math:`a \le 0`; the dichotomy run on it
-anyway answered a 69.9 °C feed heating a secondary to 76.85 °C and leaving at 43.6 °C.)
+asks for the outlet as is.
 
 **Minimum primary temperature difference** (``min_delta_t_1_c``). The primary outlet cannot be colder than
 :math:`T_{1_{\text{out}_\text{max}}} = T_{1_\text{in}} - \Delta T_{1_\text{min}}`, which gives a minimum value of

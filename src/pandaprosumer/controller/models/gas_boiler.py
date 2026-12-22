@@ -293,17 +293,12 @@ class GasBoilerController(MinOnOffTimeMixin, BasicProsumerController):
             )
 
             rerun = False
-            if (len(self._get_mapped_responders(prosumer)) > 1
-                    and (mdot_delivered_kg_per_s < mdot_required_kg_per_s or return_solver.started)):
-                # If the gas boiler is not able to deliver the required mass flow, its return is the mix of
-                # what its responders give back for the flows it delivers, each one returning the same
-                # temperature whatever flow it gets: rerun until the return it is calculated with is that mix
-                t_in_mixed_c, t_returns_c = self._mixed_return_temperature_c(prosumer, result_mdot_tab_kg_per_s,
-                                                                             t_in_required_c)
-                t_in_next_c = return_solver.next_guess(t_in_required_c, t_in_mixed_c, t_returns_c)
-                if t_in_next_c is not None:
-                    t_in_required_c = t_in_next_c
-                    rerun = True
+            t_in_next_c = self._next_return_c(prosumer, return_solver,
+                                              mdot_delivered_kg_per_s < mdot_required_kg_per_s,
+                                              result_mdot_tab_kg_per_s, t_in_required_c)
+            if t_in_next_c is not None:
+                t_in_required_c = t_in_next_c
+                rerun = True
 
         # After merit-order capping, ensure mass and energy balance at the interface:
         # use the actually delivered mass flow (sum of responder flows) and, if necessary,

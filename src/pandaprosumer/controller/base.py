@@ -66,8 +66,6 @@ class BasicProsumerController(MappedController):
         :param prosumer: The prosumer object
         :return: A Tuple (Feed temperature (float), Return Temperature (float), Mass Flow to deliver (np.array[float])
         """
-        # This is the request. A producer that cannot deliver all of it solves its actual return itself
-        # (ReturnTemperatureSolver).
         responders = self._get_mapped_responders(prosumer)
         if len(responders) == 0:
             return np.array([])
@@ -102,6 +100,23 @@ class BasicProsumerController(MappedController):
         t_mixed_c = np.sum(np.asarray(result_mdot_tab_kg_per_s) * t_return_tab_c) / mdot_total_kg_per_s
         return t_mixed_c, t_return_tab_c
 
+    def _next_return_c(self, prosumer, solver, short, result_mdot_tab_kg_per_s, t_tried_c):
+        """
+        Next return temperature to try when the producer does not deliver the flows its responders ask for,
+        or None once converged. The return is the mix its responders give back for the flows delivered
+        (:meth:`_mixed_return_temperature_c`), which depends on the return tried: ``solver`` finds the fixed point.
+
+        :param prosumer: The prosumer object
+        :param solver: The :class:`ReturnTemperatureSolver` of this time step
+        :param short: Whether the flow delivered differs from the flow requested
+        :param result_mdot_tab_kg_per_s: Mass flow dispatched to each responder (kg/s)
+        :param t_tried_c: Return temperature the producer was calculated with (°C)
+        """
+        if len(self._get_mapped_responders(prosumer)) <= 1 or not (short or solver.started):
+            return None
+        t_mixed_c, t_returns_c = self._mixed_return_temperature_c(prosumer, result_mdot_tab_kg_per_s, t_tried_c)
+        return solver.next_guess(t_tried_c, t_mixed_c, t_returns_c)
+
     def t_m_to_deliver(self, prosumer):
         """
         Calculates the feed temperature and mass flow to deliver
@@ -117,9 +132,6 @@ class BasicProsumerController(MappedController):
         :param prosumer: The prosumer object.
         :return: A Tuple (Feed temperature (float), Return Temperature (float), Mass Flow to deliver (np.array[float]).
         """
-        # This is the request. A producer that cannot deliver all of it solves its actual return itself
-        # (ReturnTemperatureSolver).
-
         responders = self._get_mapped_responders(prosumer)
         if len(responders) == 0:
             return 0, 0, np.array([])
