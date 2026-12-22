@@ -321,9 +321,8 @@ class MappedController(Controller):
         mappings = prosumer.mapping[prosumer.mapping["initiator"] == self.index].sort_values("order")
         responders = []
         for mapping_obj, responder in mappings[["object", "responder"]].itertuples(index=False):
-            # A mapping into another container (e.g. an electric output coupled to a
-            # pandapower net) indexes that container's controllers, not this prosumer's;
-            # and a network coupling has no heat to request anyway.
+            # A mapping into another container (e.g. a pandapower net) indexes that
+            # container's controllers, not this prosumer's.
             if getattr(mapping_obj, "responder_net", prosumer) is not prosumer:
                 continue
             responders.append(prosumer.controller.loc[responder]["object"])
