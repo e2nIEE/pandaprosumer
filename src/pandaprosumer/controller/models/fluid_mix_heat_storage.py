@@ -11,7 +11,7 @@ import numpy as np
 
 from pandaprosumer.controller.base import BasicProsumerController
 from pandaprosumer.mapping import FluidMixMapping
-from pandaprosumer.constants import CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C
+from pandaprosumer.constants import CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C, WATER_FREEZING_POINT_C
 from pandaprosumer.controller.models.shs_ports import plug_order
 from pandaprosumer.controller.power_cap import _setpoint
 
@@ -21,9 +21,6 @@ from pandaprosumer.controller.power_cap import _setpoint
 MIN_USEFUL_MARGIN_K = 0.5
 #: Below this charge ΔT (target − bottom layer) the tank is full: it asks its source for no charge.
 MIN_CHARGE_DELTA_T_K = 0.5
-#: Lowest return the tank takes from its responders [°C]: a network not yet settled within a step can report
-#: liquid water below the freezing point (a cooled DHN, -7 °C), which the tank then takes at the freezing point.
-WATER_FREEZING_POINT_C = 0.
 
 
 class FluidMixHeatStorageController(BasicProsumerController):
@@ -129,6 +126,17 @@ class FluidMixHeatStorageController(BasicProsumerController):
         """
         return False
 
+    def _short_circuit_flow(self, charge, heat, t_charge_in_c, t_demand_in_c):
+        """
+        Part of the ``charge`` (a mass or a mass flow) that short-circuits to the discharge (see
+        ``_short_circuits``): what carries ``heat`` (kg·K, or kg·K/s with a mass flow) from ``t_charge_in_c``
+        down to the demand's return ``t_demand_in_c``, at most the whole charge; 0 without a short circuit.
+        """
+        delta_t_c = t_charge_in_c - t_demand_in_c
+        if charge <= 0 or heat <= 0 or not delta_t_c > 1e-9 or not self._short_circuits(t_charge_in_c):
+            return 0.0
+        return min(charge, heat / delta_t_c)
+
     def _extra_result_values(self, prosumer):
         """Values of the result columns that follow the common ones, in the data model's order."""
         return []
@@ -179,20 +187,21 @@ class FluidMixHeatStorageController(BasicProsumerController):
             return mdot_demand_kg_per_s * (t_demand_out_c - t_demand_in_c) / (t_supply_c - t_demand_in_c)
         return mdot_demand_kg_per_s
 
+    def _cap_charge_mdot(self, prosumer, mdot_charge_kg_per_s):
+        """Cap the requested charge mass flow at max_charge_mdot_kg_per_s, if set."""
+        max_charge_mdot = self._get_element_param(prosumer, 'max_charge_mdot_kg_per_s')
+        if max_charge_mdot is not None and not np.isnan(max_charge_mdot):
+            return min(mdot_charge_kg_per_s, float(max_charge_mdot))
+        return mdot_charge_kg_per_s
+
     def _is_tank_full(self, prosumer, t_charge_c, mdot_demand_kg_per_s):
         """
-        Energy-budget test shared by the request side (``_t_m_to_receive_init``) and the split side
-        (``_calculate_heat_storage``): the two MUST agree, otherwise the request asks the source for a
-        charge that the split then bypasses onto the demand.
-
-        :param prosumer: The prosumer object
-        :param t_charge_c: Temperature at which the tank would be charged (°C)
-        :param mdot_demand_kg_per_s: Downstream demand mass flow (kg/s); with no demand the tank is never
-            "full" because a surplus would have nowhere to be diverted to
-        :return: True if the remaining capacity is below ``max_remaining_capacity_kwh``
+        Whether the energy the tank can still store when charged at t_charge_c is below max_remaining_capacity_kwh.
+        Shared by the request (_t_m_to_receive_init) and the split (_calculate_heat_storage) so that they agree.
+        Without demand the tank is never full, as a surplus could not be diverted.
         """
-        t_ref_c = self._get_element_param(prosumer, 'min_useful_temp_c')
-        remaining_capacity_kwh = self._get_remaining_capacity_kwh(t_ref_c, t_charge_c)
+        t_useful_c = self._get_element_param(prosumer, 'min_useful_temp_c')
+        remaining_capacity_kwh = self._get_remaining_capacity_kwh(t_useful_c, t_charge_c)
         return bool(mdot_demand_kg_per_s > 0
                     and remaining_capacity_kwh < self._get_element_param(prosumer, "max_remaining_capacity_kwh"))
 
@@ -314,12 +323,12 @@ class FluidMixHeatStorageController(BasicProsumerController):
     def _charge_order(self):
         """Layers in the order a charge pushes them out (from its outlet towards its inlet)."""
         charge_in, charge_out, _, _ = self._ports
-        return plug_order(self.N_l, charge_out, charge_in)
+        return plug_order(charge_out, charge_in)
 
     def _discharge_order(self):
         """Layers in the order a discharge draws them (from its outlet towards the return inlet)."""
         _, _, discharge_out, discharge_in = self._ports
-        return plug_order(self.N_l, discharge_out, discharge_in)
+        return plug_order(discharge_out, discharge_in)
 
     def _t_m_demand(self, prosumer):
         """
@@ -396,9 +405,7 @@ class FluidMixHeatStorageController(BasicProsumerController):
             mdot_charge_kg_per_s = self._charge_mdot_to_fill(t_required_in_c)
 
         # Optional cap so the storage doesn't ask the upstream producer for more mass flow than it can supply
-        max_charge_mdot = self._get_element_param(prosumer, 'max_charge_mdot_kg_per_s')
-        if max_charge_mdot is not None and not np.isnan(max_charge_mdot):
-            mdot_charge_kg_per_s = min(mdot_charge_kg_per_s, float(max_charge_mdot))
+        mdot_charge_kg_per_s = self._cap_charge_mdot(prosumer, mdot_charge_kg_per_s)
 
         # Iso-energy bypass at the feed the source is asked for, as the split in _calculate_heat_storage
         delta_t_demand_c = t_demand_out_c - t_demand_in_c
@@ -453,12 +460,10 @@ class FluidMixHeatStorageController(BasicProsumerController):
         if np.isnan(t_in_c) or np.isnan(t_keep_prev_c) or not mdot_prev_kg_per_s > 0 or t_in_c - t_keep_prev_c <= 1e-9:
             return forward_request
         heat_kgk = mdot_prev_kg_per_s * (t_in_c - t_keep_prev_c) * self.resol
-        short_kg = 0.0
-        delta_t_short_c = t_in_c - t_demand_in_c
-        if self._short_circuits(t_in_c) and e_demand_kgk_per_s > 0 and delta_t_short_c > 1e-9:
-            short_kg = min(heat_kgk, e_demand_kgk_per_s * self.resol) / delta_t_short_c
-            short_kg = min(short_kg, mdot_charge_setpoint_kg_per_s * self.resol)
-            heat_kgk -= short_kg * delta_t_short_c
+        short_kg = self._short_circuit_flow(mdot_charge_setpoint_kg_per_s * self.resol,
+                                            min(heat_kgk, e_demand_kgk_per_s * self.resol), t_in_c, t_demand_in_c)
+        if short_kg > 0:
+            heat_kgk -= short_kg * (t_in_c - t_demand_in_c)
         net_kg = min(self._charge_mass_for_heat_kg(heat_kgk, t_in_c),
                      mdot_charge_setpoint_kg_per_s * self.resol - short_kg) if heat_kgk > 0 else 0.0
         mass_kg = short_kg + net_kg
@@ -854,7 +859,7 @@ class FluidMixHeatStorageController(BasicProsumerController):
             # If the actual output temperature is the same as the promised one, the storage is correctly applied.
             # Also break out when the reapply loop has stagnated -- see comment above. Then the return differs from
             # the promise the sources booked against: say so (EnergyLeakWarning) rather than lose it silently.
-            self._check_return_contract(prosumer, t_received_out_c, mdot_received_kg_per_s,
+            self._check_return_contract(t_received_out_c, mdot_received_kg_per_s,
                                         float(self.fluid.get_heat_capacity(
                                             CELSIUS_TO_K + (t_received_out_c + self.t_keep_return_c) / 2)) / 1e3)
             self.finalize(prosumer, result, result_fluid_mix)

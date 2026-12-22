@@ -4,7 +4,7 @@ from pandaprosumer.mapping.fluid_mix import FluidMixMapping
 import math
 
 #: Two inlet temperatures [K] closer than this are the same one (detects a reapply loop alternating between two).
-INLET_CYCLE_TOLERANCE_C = 1e-3
+INLET_CYCLE_TOLERANCE_K = 1e-3
 #: Cycles after which the collectors keep their inlet temperature for the rest of the step.
 MAX_INLET_CYCLES = 3
 
@@ -293,6 +293,10 @@ class SolarThermalController(BasicProsumerController):
         self.res_step = None
         self.time = None
         self.applied = None
+        # (time, °C) of the return promised to the collectors, and the inlets tried in that step (see
+        # ``_inlet_temperature_c``)
+        self._promised_return = (None, np.nan)
+        self._inlet_tries_time, self._inlet_tries_c, self._inlet_cycles = None, [], 0
 
         # time series
         # self.pn_beam_solar_radiation = self._get_element_param(prosumer, "beam_solar_radiation_w_m2")
@@ -360,23 +364,10 @@ class SolarThermalController(BasicProsumerController):
 
     def _inlet_temperature_c(self, prosumer):
         """
-        The temperature of the water entering the collectors [°C].
-
-        Fed into a FluidMix responder (a tank, a heat demand), the collectors heat the water that responder
-        gives back: its return temperature, not the ``inlet_temperature_C`` input. Heating from the input
-        while the responder books the heat from its own (e.g. a tank's colder bottom layer) made energy
-        appear or vanish at the interface. The input is used when nothing is fed, or nothing is asked for.
-
-        The collectors' flow is set by their pump (``inlet_mass_flow_rate_kg_h``), not by what the responder
-        asks for. On a reapply pass a stratified tank's request is sized for another flow, so its promised
-        return does not apply: the water it really gave back on the previous pass does
-        (``t_previous_out_charge_c``). Following the promise instead alternated between two requests and
-        never converged.
-
-        Around the hour the collectors' outlet crosses what the tank's demand needs, the tank routes the
-        flow differently depending on that outlet (straight to the demand or into the tank), and the water
-        it gives back flips between two values: no inlet reproduces itself. On such a cycle the collectors
-        restart from the midpoint, and keep it after a few cycles (the tank then stops on its stagnation guard).
+        The temperature of the water entering the collectors [°C]: fed into a FluidMix responder (a tank, a heat
+        demand), the water that responder gives back (on a reapply pass, the water it really gave back on the
+        previous one, since the collectors' pump sets their flow; see ``_settle_inlet_c``), else the
+        ``inlet_temperature_C`` input.
 
         :param prosumer: The prosumer object
         :return: The inlet temperature in °C
@@ -392,9 +383,8 @@ class SolarThermalController(BasicProsumerController):
                 self._promised_return = (self.time, float(t_return_c))
                 return float(t_return_c)
             # Nothing asked for (e.g. the collectors cooled the water below the demand's return at night): the
-            # water still comes back at the return found earlier in this step. Switching to the input there
-            # made the demand ask again, and the step never converged.
-            promised_time, promised_c = getattr(self, "_promised_return", (None, np.nan))
+            # water still comes back at the return found earlier in this step.
+            promised_time, promised_c = self._promised_return
             if promised_time == self.time:
                 return promised_c
         return self._get_input("inlet_temperature_C")
@@ -402,17 +392,17 @@ class SolarThermalController(BasicProsumerController):
     def _settle_inlet_c(self, t_given_back_c):
         """
         The inlet temperature [°C] for a reapply pass, given the water the tank gave back on the previous one:
-        that water, unless the passes of this step alternate between two values (see ``_inlet_temperature_c``).
-        A cycle restarts from the midpoint of the two (the step then usually converges on one side); after
+        that water, unless the passes of this step alternate between two values (the responder routing the flow
+        differently depending on the collectors' outlet). A cycle restarts from the midpoint of the two; after
         ``MAX_INLET_CYCLES`` cycles the collectors keep the midpoint for the rest of the step.
         """
-        if getattr(self, "_inlet_tries_time", None) != self.time:
+        if self._inlet_tries_time != self.time:
             self._inlet_tries_time, self._inlet_tries_c, self._inlet_cycles = self.time, [], 0
         tries = self._inlet_tries_c
         if self._inlet_cycles >= MAX_INLET_CYCLES:
             return tries[-1]
-        if len(tries) >= 2 and abs(t_given_back_c - tries[-2]) < INLET_CYCLE_TOLERANCE_C \
-                and abs(t_given_back_c - tries[-1]) >= INLET_CYCLE_TOLERANCE_C:
+        if len(tries) >= 2 and abs(t_given_back_c - tries[-2]) < INLET_CYCLE_TOLERANCE_K \
+                and abs(t_given_back_c - tries[-1]) >= INLET_CYCLE_TOLERANCE_K:
             self._inlet_cycles += 1
             t_given_back_c = 0.5 * (tries[-1] + t_given_back_c)
         tries.append(t_given_back_c)

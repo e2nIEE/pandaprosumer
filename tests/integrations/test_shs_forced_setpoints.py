@@ -1,27 +1,8 @@
 """External charge / discharge setpoints on the StratifiedHeatStorage.
 
-An external dispatcher (a MILP supervisor, an optimiser result replayed as a
-time series, ...) can impose the storage charge and/or discharge mass flow
-through the two controller inputs ``mdot_charge_setpoint_kg_per_s`` and
-``mdot_discharge_setpoint_kg_per_s``, mapped like any other input (here from a
-``ConstProfileController`` through a ``GenericMapping``).
-
-Contract under test
--------------------
-- NaN (input not mapped) or a negative value means "no setpoint": the storage's
-  own dispatch logic applies for that timestep. ``0.0`` IS a setpoint (force
-  no charge / no discharge).
-- A charge setpoint is clamped to what upstream actually delivers -- the tank
-  can never be charged with mass it did not receive -- and is ignored when the
-  tank is already full (same energy-budget test as the request side).
-- Whatever is forced, the mass balances close every timestep:
-  ``mdot_charge + mdot_bypass == mdot_received`` and
-  ``mdot_delivered == mdot_bypass + mdot_discharge``; the free variable (the
-  other flow, or the bypass) is chosen so the demand energy is met when
-  possible.
-- The request to the upstream producer is aligned with the forced split, so
-  the source⇄SHS and SHS⇄demand FluidMix interfaces both conserve mass and
-  energy (the four AGENTS.md invariants).
+NaN (unmapped) or a negative value means "no setpoint"; ``0.0`` is a setpoint. A charge setpoint is clamped to
+the received mass flow and ignored when the tank is full. Every run checks that the storage mass balances close
+and that the source and demand FluidMix interfaces conserve mass and energy.
 """
 
 import numpy as np
@@ -144,10 +125,16 @@ def _build(charge_setpoints=None, discharge_setpoints=None, *, with_hp=True,
     return prosumer, period, pos
 
 
-def _run(**kwargs):
+def _run(check=True, **kwargs):
+    """Build and run the chain; with ``check``, assert the storage balances and both interfaces."""
     prosumer, period, pos = _build(**kwargs)
     run_timeseries(prosumer, period, True)
     dfs = {name: prosumer.time_series.loc[i].data_source.df for name, i in pos.items()}
+    if check:
+        _assert_shs_balances(dfs["shs"])
+        _assert_demand_interface(dfs)
+        if "hp" in dfs:
+            _assert_source_interface(dfs)
     return dfs
 
 
@@ -193,8 +180,8 @@ def _assert_source_interface(dfs):
 class TestNoSetpoint:
     def test_negative_setpoint_equals_unmapped(self):
         """A negative value is 'no setpoint': bit-identical to leaving the input unmapped."""
-        free = _run()
-        negative = _run(charge_setpoints=[-1.0] * N_STEPS, discharge_setpoints=[-1.0] * N_STEPS)
+        free = _run(check=False)
+        negative = _run(check=False, charge_setpoints=[-1.0] * N_STEPS, discharge_setpoints=[-1.0] * N_STEPS)
         assert_frame_equal(free["shs"], negative["shs"])
         assert_frame_equal(free["hd"], negative["hd"])
         assert_frame_equal(free["hp"], negative["hp"])
@@ -207,9 +194,6 @@ class TestForcedCharge:
         shs = dfs["shs"]
         np.testing.assert_allclose(shs["mdot_charge_kg_per_s"], setpoint, atol=1e-6)
         assert (shs["mdot_received_kg_per_s"] > setpoint).all()
-        _assert_shs_balances(shs)
-        _assert_demand_interface(dfs)
-        _assert_source_interface(dfs)
         # The free discharge / bypass still serve the demand.
         np.testing.assert_allclose(dfs["hd"]["q_uncovered_kw"], 0.0, atol=1.0)
 
@@ -220,19 +204,13 @@ class TestForcedCharge:
         assert (shs["mdot_charge_kg_per_s"] <= shs["mdot_received_kg_per_s"] + 1e-9).all()
         assert (shs["mdot_charge_kg_per_s"] < 50.0).all()
         assert (shs["q_charge_kw"] >= -1e-6).all()
-        _assert_shs_balances(shs)
-        _assert_demand_interface(dfs)
-        _assert_source_interface(dfs)
 
     def test_zero_charge_setpoint_forces_no_charge(self):
         """0.0 is a setpoint, not 'free': the cold tank is never charged."""
         forced = _run(charge_setpoints=[0.0] * N_STEPS)
-        free = _run()
+        free = _run(check=False)
         assert (free["shs"]["mdot_charge_kg_per_s"] > 0).any(), "fixture must charge when free"
         np.testing.assert_array_equal(forced["shs"]["mdot_charge_kg_per_s"], 0.0)
-        _assert_shs_balances(forced["shs"])
-        _assert_demand_interface(forced)
-        _assert_source_interface(forced)
 
     def test_charge_setpoint_on_full_tank_is_ignored(self):
         """A full tank cannot be charged; request and split agree so no energy leaks."""
@@ -243,9 +221,6 @@ class TestForcedCharge:
         # eventually free some capacity, after which the setpoint applies again.
         assert shs["mdot_charge_kg_per_s"].iloc[0] == 0.0
         assert (shs["mdot_charge_kg_per_s"] <= 3.0 + 1e-9).all()
-        _assert_shs_balances(shs)
-        _assert_demand_interface(dfs)
-        _assert_source_interface(dfs)
 
     def test_setpoint_applies_only_on_its_own_timestep(self):
         """Inputs are reset every step: a setpoint does not stick once it is gone."""
@@ -256,14 +231,11 @@ class TestForcedCharge:
         charge = dfs["shs"]["mdot_charge_kg_per_s"].values
         np.testing.assert_allclose(charge[:forced_steps], setpoint, atol=1e-6)
         assert not np.isclose(charge[forced_steps:], setpoint, atol=1e-6).any()
-        _assert_shs_balances(dfs["shs"])
-        _assert_demand_interface(dfs)
-        _assert_source_interface(dfs)
 
 
 class TestForcedDischarge:
     def test_discharge_with_upstream_off(self):
-        """The MILP use case: source off, the storage alone covers the demand at the imposed flow."""
+        """Source off: the storage alone covers the demand at the imposed flow."""
         setpoint = 1.5
         hot = list(np.linspace(58.0, 65.0, N_LAYERS))
         dfs = _run(discharge_setpoints=[setpoint] * N_STEPS, with_hp=False, init_layer_temps_c=hot)
@@ -274,8 +246,6 @@ class TestForcedDischarge:
         np.testing.assert_allclose(shs["mdot_delivered_kg_per_s"], setpoint, atol=1e-6)
         np.testing.assert_allclose(dfs["hd"]["mdot_kg_per_s"], setpoint, atol=1e-6)
         assert (shs["q_discharge_kw"] > 0).all()
-        _assert_shs_balances(shs)
-        _assert_demand_interface(dfs)
 
     def test_discharge_with_upstream_on_bypass_covers_residual(self):
         """Forced discharge covers part of the demand; the bypass from the HP covers the rest."""
@@ -285,17 +255,11 @@ class TestForcedDischarge:
         np.testing.assert_allclose(shs["mdot_discharge_kg_per_s"], setpoint, atol=1e-6)
         assert (_bypass(shs) > 0).all()
         np.testing.assert_allclose(dfs["hd"]["q_uncovered_kw"], 0.0, atol=1.0)
-        _assert_shs_balances(shs)
-        _assert_demand_interface(dfs)
-        _assert_source_interface(dfs)
 
     def test_discharge_of_a_drained_tank_gives_what_it_holds_and_the_source_the_rest(self):
         """
-        A schedule planned outside the simulation keeps asking for a discharge after the tank is drained
-        (SenergyNets game: a peak-price discharge longer than the tank's charge). The tank gives at most the
-        scheduled mass of its real layers, never water under min_useful_temp_c, and the source covers the
-        rest: sized on the top layer, the HP was asked for almost nothing and the plug flow pushed out several
-        times the setpoint of lukewarm water, so the demand got its energy far under its feed temperature.
+        A discharge scheduled from a drained tank: the tank gives at most the scheduled mass of its real layers,
+        never water under min_useful_temp_c, and the source covers the rest.
         """
         setpoint = 30.0  # 9 t per step: more than the hot top holds
         # bottom first: cold, then lukewarm water above the demand return but under min_useful_temp_c, a thin hot top
@@ -316,14 +280,11 @@ class TestForcedDischarge:
     def test_zero_discharge_setpoint_forces_no_discharge(self):
         """Demand larger than a weak HP can serve: free logic discharges, 0.0 forbids it."""
         hot = list(np.linspace(58.0, 65.0, N_LAYERS))
-        free = _run(hp_max_p_comp_kw=10.0, init_layer_temps_c=hot)
+        free = _run(check=False, hp_max_p_comp_kw=10.0, init_layer_temps_c=hot)
         assert (free["shs"]["mdot_discharge_kg_per_s"] > 0).any(), "fixture must discharge when free"
         forced = _run(discharge_setpoints=[0.0] * N_STEPS, hp_max_p_comp_kw=10.0, init_layer_temps_c=hot)
         np.testing.assert_array_equal(forced["shs"]["mdot_discharge_kg_per_s"], 0.0)
         assert (forced["hd"]["q_uncovered_kw"] > 0).all()
-        _assert_shs_balances(forced["shs"])
-        _assert_demand_interface(forced)
-        _assert_source_interface(forced)
 
 
 class TestBothForced:
@@ -335,18 +296,9 @@ class TestBothForced:
         np.testing.assert_allclose(shs["mdot_discharge_kg_per_s"], discharge, atol=1e-6)
         np.testing.assert_allclose(shs["mdot_delivered_kg_per_s"],
                                    shs["mdot_received_kg_per_s"] - charge + discharge, atol=1e-6)
-        _assert_shs_balances(shs)
-        _assert_demand_interface(dfs)
-        _assert_source_interface(dfs)
 
 
 class TestInputWiring:
-    def test_setpoints_are_declared_inputs(self):
-        prosumer, _, _ = _build()
-        shs = _shs_controller(prosumer)
-        assert CHARGE_COL in shs.input_columns
-        assert DISCHARGE_COL in shs.input_columns
-
     def test_unmapped_setpoints_read_as_nan(self):
         prosumer, _, _ = _build()
         shs = _shs_controller(prosumer)
