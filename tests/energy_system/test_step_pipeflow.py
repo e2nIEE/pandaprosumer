@@ -1,32 +1,21 @@
 """
-One transient network state per time step (pandaprosumer.energy_system.timeseries.step_pipeflow).
-
-pandapipes 0.12 copies the current temperatures into the "old" state on EVERY transient pipeflow call, so the
-several solves of one time step (one per control level) each advanced the network by dt. `StepPipeflow` makes
-every solve of a step restart from the end of the previous step, and skips a solve whose inputs did not change.
+`StepPipeflow`: every solve of a time step restarts from the end of the previous step, and a solve whose inputs
+did not change is skipped.
 """
+from functools import partial
+
 import pandapipes
 import pandas as pd
+import pytest
 
 from pandaprosumer import create_period
 from pandaprosumer.energy_system import create_empty_energy_system, add_net_to_energy_system
 from pandaprosumer.energy_system.timeseries import run_time_series_energy_system as run_module
 from pandaprosumer.energy_system.timeseries.step_pipeflow import (
     HEAT_BALANCE_TABLE, HEAT_LOSS_COLUMN, StepPipeflow, create_heat_balance_table, pipe_heat_loss_w)
+from tests.energy_system.pipe_nets import line_net
 
-
-def _pipe_net():
-    net = pandapipes.create_empty_network(fluid="water", name="net_pipes")
-    j0, j1, r1, r0 = (pandapipes.create_junction(net, pn_bar=6, tfluid_k=358.15) for _ in range(4))
-    pandapipes.create_circ_pump_const_pressure(net, flow_junction=j0, return_junction=r0, p_flow_bar=6,
-                                               plift_bar=1, t_flow_k=358.15, type="pt")
-    for a, b in ((j0, j1), (r1, r0)):
-        pandapipes.create_pipe_from_parameters(net, a, b, length_km=2, diameter_m=0.2, k_mm=0.01,
-                                               u_w_per_m2k=0.4, text_k=283.15)
-    pandapipes.create_heat_consumer(net, j1, r1, qext_w=300e3, controlled_mdot_kg_per_s=10)
-    pandapipes.set_user_pf_options(net, mode="bidirectional", transient=True, dt=3600, ambient_temperature=283.15)
-    pandapipes.pipeflow(net, transient=False)
-    return net
+_pipe_net = partial(line_net, length_km=2, transient=True)
 
 
 def _solve(run, net, step):
@@ -90,22 +79,18 @@ def _captured_net_settings(monkeypatch, net, **kwargs):
     return captured[net.name]
 
 
-def test_run_timeseries_solves_a_pre_solved_pandapipes_net_with_a_step_pipeflow_and_no_initial_run(monkeypatch):
-    settings = _captured_net_settings(monkeypatch, _pipe_net(), transient=True, dt=3600)
-    assert isinstance(settings["run"], StepPipeflow)
-    assert settings["initial_run"] is False
-
-
-def test_run_timeseries_keeps_the_initial_run_of_a_never_solved_net(monkeypatch):
+@pytest.mark.parametrize("pre_solved, kwargs, step_run, initial_run", [
+    (True, dict(transient=True, dt=3600), True, False),
+    (False, {}, True, True),
+    (True, dict(step_pipeflow=False), False, True),
+], ids=["pre-solved-net", "never-solved-net", "plain-pipeflow-on-request"])
+def test_run_timeseries_run_function_and_initial_run(monkeypatch, pre_solved, kwargs, step_run, initial_run):
+    """A pandapipes net is solved by a StepPipeflow unless asked otherwise; a pre-solved net skips the initial run."""
     net = _pipe_net()
-    net.pop("_pit")
-    net.converged = False
-    settings = _captured_net_settings(monkeypatch, net)
-    assert isinstance(settings["run"], StepPipeflow)
-    assert settings["initial_run"] is True
-
-
-def test_run_timeseries_keeps_the_plain_pipeflow_on_request(monkeypatch):
-    settings = _captured_net_settings(monkeypatch, _pipe_net(), step_pipeflow=False)
-    assert settings["run"] is pandapipes.pipeflow
-    assert settings["initial_run"] is True
+    if not pre_solved:
+        net.pop("_pit")
+        net.converged = False
+    settings = _captured_net_settings(monkeypatch, net, **kwargs)
+    run = settings["run"]
+    assert isinstance(run, StepPipeflow) if step_run else run is pandapipes.pipeflow
+    assert settings["initial_run"] is initial_run
