@@ -516,7 +516,7 @@ def create_uniform_heat_storage(prosumer,
                         area_wall_m2, t_ext_c, max_remaining_capacity_kwh, t_discharge_out_tol_c,
                         max_charge_mdot_kg_per_s, t_charge_target_c, in_service]))
 
-    _set_entries(prosumer, "uniform_heat_storage", index, **entries, **kwargs)
+    _set_entries(prosumer, "uniform_heat_storage", index, entries={**entries, **kwargs})
     return int(index)
 
 
