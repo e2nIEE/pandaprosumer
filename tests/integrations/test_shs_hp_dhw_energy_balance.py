@@ -1,27 +1,5 @@
-"""Energy balance of a heat pump -> stratified storage -> heat demand chain (a DHW buffer).
-
-Two defects found by replaying a district-loop DHW plant (HP condenser and a CPCU exchanger
-charging a 70 m3 tank that serves a 58/51 degC demand), both visible as a demand served with
-MORE heat than it asked for (``q_uncovered_kw < 0``):
-
-1. Bypass energy counted above the demand feed only (fixed in 5c948cc).
-   When the source delivers less flow than the demand needs, the tank tops the bypass up with a
-   residual discharge sized on ``e_demand - e_bypass``. ``e_bypass`` used
-   ``t_received_in - t_demand_out`` (feed side), not ``t_received_in - t_demand_in`` (the energy
-   the bypass water really gives the demand before it returns). With a source at 65 degC and a
-   58/51 demand that is 7 K instead of 14 K: the demand got half the bypass energy twice, i.e.
-   over-served by exactly 0.5 x the bypass energy (2.6-8 % of the weekly DHW energy).
-
-2. A heat pump that cannot run handed over the requested condenser flow (fixed: it now hands over none).
-   When the evaporator inlet is at or above the requested condenser outlet, ``_calculate_heat_pump``
-   shuts down but returns the REQUESTED mass flow at the REQUESTED return temperature
-   (``t_cond_out = t_cond_in = t_cond_in_required``): a stream that carries no heat, labelled with
-   the return the storage promised. The storage receives it colder than expected, finds itself
-   "full" at that temperature (``_is_tank_full``) and bypasses the whole stream onto the demand,
-   which returns it at the demand return. The storage books ``mdot * cp * (t_promised_return -
-   t_demand_in)`` as received; the heat pump booked 0. The heat is created at the HP -> SHS
-   boundary (~600 kW per step at 13 kg/s in the replay). The heat pump now returns no condenser flow when
-   it cannot run (like its 'stays off' branch), and the tank serves the demand.
+"""Heat pump -> stratified storage -> 58/51 degC heat demand (a domestic hot water buffer): the demand gets
+exactly the heat it asks for (``q_uncovered_kw`` never negative) when the heat pump is power-capped or cannot run.
 """
 
 import numpy as np
@@ -90,8 +68,8 @@ def _assert_demand_served_exactly(hd, q_demand_kw):
 
 
 def test_capped_source_plus_residual_discharge_serves_the_demand_exactly():
-    """A source too small for the demand, feeding at 65 degC into a full 65 degC tank: the bypass at
-    65 degC plus the residual discharge must give the demand its energy, not 0.5 x the bypass more."""
+    """A source too small for the demand, feeding at 65 degC into a full 65 degC tank: the bypass, counted down to
+    the demand return, plus the residual discharge give the demand exactly its energy."""
     q_demand_kw = 400.0
     hp, shs, hd = _build_prosumer(t_evap_in_c=36.0, q_demand_kw=q_demand_kw, max_p_comp_kw=40.0,
                                   init_layer_temps_c=[T_CHARGE_TARGET] * N_LAYERS)

@@ -6,11 +6,8 @@ import numpy as np
 
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
 from pandaprosumer.constants import CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C, MAX_RERUN
-from pandaprosumer.controller.base import BasicProsumerController
+from pandaprosumer.controller.base import BasicProsumerController, clamp_temperature_noise
 from pandaprosumer.controller.min_on_off_time import MinOnOffTimeMixin
-
-#: Required feed below the return by less than this is floating-point noise, not a real inversion.
-TEMPERATURE_NOISE_K = 1e-9
 
 
 def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_kgk, heating_value_kj_per_kg, 
@@ -242,9 +239,8 @@ class GasBoilerController(MinOnOffTimeMixin, BasicProsumerController):
         assert not np.isnan(t_out_required_c), f"Gas Boiler {self.name} t_out_required_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
         assert not np.isnan(t_in_required_c), f"Gas Boiler {self.name} t_in_required_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
         assert not np.isnan(mdot_required_kg_per_s).any(), f"Gas Boiler {self.name} mdot_required_kg_per_s is NaN for timestep {self.time} in prosumer {prosumer.name}"
-        if t_in_required_c - TEMPERATURE_NOISE_K <= t_out_required_c < t_in_required_c:
-            # rounding noise of a fully-served responder (e.g. an upstream tank covered it): nothing left to heat
-            t_out_required_c = t_in_required_c
+        # a fully served responder (e.g. an upstream tank covered it) may ask for its return minus rounding noise
+        t_out_required_c = clamp_temperature_noise(t_out_required_c, t_in_required_c)
         assert t_out_required_c >= t_in_required_c, f"Gas Boiler {self.name} t_out_required_c is lower than t_in_required_c for timestep {self.time} in prosumer {prosumer.name}"
 
         # A boiler that has not run for min_on_time_s yet behaves as if it could not stop
@@ -307,10 +303,8 @@ class GasBoilerController(MinOnOffTimeMixin, BasicProsumerController):
         if abs(mdot_delivered_kg_per_s - mdot_used_kg_per_s) > tol:
             cp_fluid_kj_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_out_c + t_in_c) / 2) / 1000
             if mdot_used_kg_per_s > tol:
-                # cp re-evaluated at the new mean temperature, so the stream carries exactly q_kw
-                for _ in range(5):
-                    t_out_c = t_in_c + q_kw / (cp_fluid_kj_per_kgk * mdot_used_kg_per_s)
-                    cp_fluid_kj_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_out_c + t_in_c) / 2) / 1000
+                t_out_c, cp_fluid_kj_per_kgk = self._t_out_carrying_c(q_kw, mdot_used_kg_per_s, t_in_c,
+                                                                      cp_fluid_kj_per_kgk)
                 mdot_delivered_kg_per_s = mdot_used_kg_per_s
                 # Reapply max_t_out_c constraint after mass/energy balance adjustment
                 max_t_out_c = self._get_element_param(prosumer, 'max_t_out_c')

@@ -7,9 +7,7 @@ from pandaprosumer.controller.base import BasicProsumerController
 
 logging.basicConfig(level=logging.WARNING)
 
-#: Smallest temperature lift [K] the COP correlations are evaluated at. They are quadratic fits that run away
-#: for small (or negative) lifts: a 3 K lift gave a COP of 20.7 on ``water-water2``. Below this lift the
-#: heat pump still has to drive its own refrigerant cycle, so it gets the COP of this lift.
+#: Smallest lift [K] the COP fits are evaluated at (below it they run away)
 MIN_LIFT_K = 15.0
 
 

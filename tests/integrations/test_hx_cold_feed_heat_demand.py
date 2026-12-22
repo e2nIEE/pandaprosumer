@@ -1,7 +1,6 @@
-"""A substation (exchanger -> heat demand) fed from a network that has cooled down below the building's needs.
-
-The run must go on, the building's shortfall must show as uncovered demand, and both sides of the FluidMix
-boundary must book the same heat -- see tests/models/test_heat_exchanger_cold_feed.py for the field case.
+"""
+A substation (exchanger -> heat demand) fed from a network cooled below the building's needs: the run goes on,
+the shortfall shows as uncovered demand and both sides of the FluidMix interface book the same heat.
 """
 import pandas as pd
 import pytest
@@ -42,20 +41,25 @@ def _run(feeds_c):
     return prosumer.time_series.loc[0].data_source.df, prosumer.time_series.loc[1].data_source.df
 
 
+@pytest.fixture(scope="module")
+def results():
+    return _run(FEEDS_C)
+
+
 class TestSubstationOnACooledNetwork:
 
-    def test_the_run_goes_through_with_no_negative_temperature(self):
-        hx_df, hd_df = _run(FEEDS_C)
+    def test_the_run_goes_through_with_no_negative_temperature(self, results):
+        hx_df, hd_df = results
         assert (hx_df[["t_1_in_c", "t_1_out_c", "t_2_in_c", "t_2_out_c"]] >= 0.).all().all()
         assert (hd_df[["t_in_c", "t_out_c"]] >= 0.).all().all()
 
-    def test_both_sides_book_the_same_heat(self):
-        hx_df, hd_df = _run(FEEDS_C)
+    def test_both_sides_book_the_same_heat(self, results):
+        hx_df, hd_df = results
         _assert_interface_consistent(hx_df, hd_df, "t_2_out_c", "t_2_in_c", "mdot_2_kg_per_s", "q_exchanged_kw",
                                      rtol_q=1e-2, atol_q=1e-2)
 
-    def test_the_shortfall_shows_as_uncovered_demand(self):
-        _, hd_df = _run(FEEDS_C)
+    def test_the_shortfall_shows_as_uncovered_demand(self, results):
+        _, hd_df = results
         cold = [f <= 45. for f in FEEDS_C]
         assert hd_df.q_received_kw[cold].values == pytest.approx(0., abs=1e-6)
         assert hd_df.q_uncovered_kw[cold].values == pytest.approx(DEMAND_KW, abs=1e-6)

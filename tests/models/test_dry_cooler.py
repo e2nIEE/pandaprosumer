@@ -18,6 +18,29 @@ def _default_period(prosumer):
                          timezone="utc")
 
 
+# Results of a 2 kg/s 80 -> 40 degC step with 20 degC air and the default fan bank (fan at ~14 % of nominal speed)
+_DEMAND_INPUTS = [2, 80, 40, 20, np.nan]
+_DEMAND_RESULTS = [334.81412, .027525388, 104.512057, 19785.70731,
+                   5.9638259, 20., 75.75057,
+                   2., 80., 40., 0.]
+# Per-fan affinity coefficient of the default fan bank: p_fan = A_FAN * n_rpm**3
+_A_FAN = _default_argument()['p_fan_nom_kw'] / _default_argument()['n_nom_rpm'] ** 3
+
+
+def _run_step(inputs=_DEMAND_INPUTS, **params):
+    """Run one control step of a dry cooler fed at (inputs[0] kg/s, inputs[1] degC); return its results by name."""
+    prosumer = create_empty_prosumer_container()
+    dc_controller_idx = create_controlled_dry_cooler(prosumer, period=_default_period(prosumer),
+                                                     **{**_default_argument(), **params})
+    dc_controller = prosumer.controller.iloc[dc_controller_idx].object
+    dc_controller.inputs = np.array([inputs])
+    dc_controller.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY] = inputs[1]
+    dc_controller.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY] = inputs[0]
+    dc_controller.time_step(prosumer, "2020-01-01 00:00:00")
+    dc_controller.control_step(prosumer)
+    return dict(zip(dc_controller.result_columns, dc_controller.step_results[0]))
+
+
 class TestDryCooler:
     """
     Tests the functionalities of a Dry Cooler element and controller
@@ -79,11 +102,9 @@ class TestDryCooler:
                             "min_fan_speed_pct", "min_p_fan_kw", "max_fan_speed_pct", "max_p_fan_kw",
                             "in_service", "custom"]
         expected_values = ['foo', 5, 15, 300, 20, 25, 50, 38, 3, True, 95, 5,
-                           None, None, None, None, False, 'test']
+                           np.nan, np.nan, np.nan, np.nan, False, 'test']
         assert sorted(prosumer.dry_cooler.columns) == sorted(expected_columns)
-        # Convert the np.nan (unset min_fan_speed_pct / min_p_fan_kw) to None before comparing
-        values = [v if not (isinstance(v, float) and np.isnan(v)) else None for v in prosumer.dry_cooler.iloc[0].values]
-        assert values == pytest.approx(expected_values)
+        assert prosumer.dry_cooler.iloc[0].values == pytest.approx(expected_values, nan_ok=True)
 
     def test_define_controller(self):
         """
@@ -144,16 +165,13 @@ class TestDryCooler:
                                                          **_default_argument())
         dc_controller = prosumer.controller.iloc[dc_controller_idx].object
 
-        dc_controller.inputs = np.array([[2, 80, 40, 20, np.nan]])
+        dc_controller.inputs = np.array([_DEMAND_INPUTS])
         dc_controller.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY] = 80
         dc_controller.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY] = 2
         dc_controller.time_step(prosumer, "2020-01-01 00:00:00")
         dc_controller.control_step(prosumer)
 
-        expected = [334.81412, .027525388, 104.512057, 19785.70731,
-                    5.9638259, 20., 75.75057,
-                    2., 80., 40., 0.]
-        assert dc_controller.step_results == pytest.approx(np.array([expected]))
+        assert dc_controller.step_results == pytest.approx(np.array([_DEMAND_RESULTS]))
 
     def test_controller_run_control_nominal(self):
         """
@@ -411,3 +429,59 @@ class TestDryCooler:
                                                                         t_return_demand_c,
                                                                         0.),
                                                                        .001)
+
+    def test_controller_run_control_infeasible_setpoint(self):
+        """
+        An external t_out_c above the supplied inlet saturates at the inlet: the fluid passes through unchanged.
+        """
+        params = {'n_nom_rpm': 300, 'p_fan_nom_kw': 0.671, 'qair_nom_m3_per_h': 9900 * 70,
+                  't_air_in_nom_c': 20, 't_air_out_nom_c': 42, 't_fluid_in_nom_c': 50, 't_fluid_out_nom_c': 41,
+                  'fans_number': 70, 'adiabatic_mode': True, 'min_delta_t_air_c': 3}
+        res = _run_step([80, 30, 39, 26, 50], **params)
+
+        assert res["q_exchanged_kw"] == pytest.approx(0, abs=1e-6)
+        assert res["t_fluid_out_c"] == pytest.approx(30, abs=1e-6)
+        assert res["mdot_air_kg_per_s"] == pytest.approx(0, abs=1e-6)
+
+
+class TestDryCoolerFanLimits:
+    """
+    Minimum / maximum fan speed and fan power bounds of the Dry Cooler controller
+    """
+
+    @pytest.mark.parametrize("limits, expected_n_rpm", [
+        ({'min_fan_speed_pct': 30}, .3 * 730),
+        ({'min_p_fan_kw': 2.}, (2. / _A_FAN) ** (1 / 3)),
+        ({'min_p_fan_kw': 2., 'min_fan_speed_pct': 30}, (2. / _A_FAN) ** (1 / 3)),  # power floor is the larger
+        ({'min_p_fan_kw': .1, 'min_fan_speed_pct': 30}, .3 * 730),  # speed floor is the larger
+        ({'max_fan_speed_pct': 10}, .1 * 730),
+        ({'max_p_fan_kw': .02}, (.02 / _A_FAN) ** (1 / 3)),
+        ({'max_p_fan_kw': .02, 'max_fan_speed_pct': 10}, .1 * 730),  # speed cap is the smaller
+    ])
+    def test_binding_limit(self, limits, expected_n_rpm):
+        """The binding limit sets n_rpm and p_fans_kw; the thermal duty is unchanged."""
+        res = _run_step(**limits)
+
+        assert res["n_rpm"] == pytest.approx(expected_n_rpm, rel=1e-6)
+        assert res["p_fans_kw"] == pytest.approx(_A_FAN * expected_n_rpm ** 3, rel=1e-6)
+        assert [res["q_exchanged_kw"], res["mdot_air_m3_per_h"], res["t_fluid_out_c"]] == \
+               pytest.approx([_DEMAND_RESULTS[0], _DEMAND_RESULTS[3], _DEMAND_RESULTS[9]], rel=1e-4)
+
+    @pytest.mark.parametrize("limits", [{'min_fan_speed_pct': 5, 'min_p_fan_kw': .001},
+                                        {'max_fan_speed_pct': 50, 'max_p_fan_kw': 5.}])
+    def test_inactive_limits(self, limits):
+        """Floors below and caps above the operating point leave the fan regime unchanged."""
+        res = _run_step(**limits)
+        assert [res["p_fans_kw"], res["n_rpm"]] == pytest.approx(_DEMAND_RESULTS[1:3], rel=1e-4)
+
+    @pytest.mark.parametrize("limit_name, limit_kw", [('min_p_fan_kw', 2.), ('max_p_fan_kw', .02)])
+    def test_power_limit_is_per_fan(self, limit_name, limit_kw):
+        """The power bounds apply per fan, so the total scales with fans_number."""
+        res = _run_step(fans_number=4, **{limit_name: limit_kw})
+        assert res["p_fans_kw"] == pytest.approx(4 * limit_kw, rel=1e-6)
+
+    def test_no_limit_when_idle(self):
+        """With no heat to reject, no limit energises the fans."""
+        res = _run_step([2, 80, 80, 20, np.nan], min_fan_speed_pct=30, min_p_fan_kw=2., max_fan_speed_pct=10,
+                        max_p_fan_kw=.02)
+        assert [res["p_fans_kw"], res["n_rpm"], res["mdot_air_m3_per_h"]] == pytest.approx([0, 0, 0])
