@@ -683,7 +683,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         if np.isnan(self.t_keep_return_c) or mdot_evap_kg_per_s == 0 or abs(t_evap_out_c - self.t_keep_return_c) < TEMPERATURE_CONVERGENCE_THRESHOLD_C or len(self._get_mapped_initiators_on_same_level(prosumer)) == 0:
             # If the actual output temperature is the same as the promised one, the storage is correctly applied.
             # An evaporator source on another level is not rerun: report a return that differs from its promise
-            self._check_return_contract(t_evap_out_c, mdot_evap_kg_per_s,
+            self._check_return_contract(prosumer, t_evap_out_c, mdot_evap_kg_per_s,
                                         float(self.evap_fluid.get_heat_capacity(
                                             CELSIUS_TO_K + (t_evap_out_c + self.t_keep_return_c) / 2)) / 1e3)
             self.finalize(prosumer, result, result_fluid_mix)
