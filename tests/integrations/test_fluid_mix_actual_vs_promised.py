@@ -1,19 +1,8 @@
-"""Energy across a FluidMix boundary must be booked with the temperatures really exchanged.
+"""Energy across a FluidMix boundary is booked with the temperatures really exchanged.
 
-Design rule: a model computes its physics and its energy with the temperature and mass flow it really
-receives, never with the one it requested (responder side) or the return its responders promised
-(initiator side). Each test drives one model into a branch where it used to book against a requested or
-promised value, and asserts that both sides of the boundary book the same energy:
-
-* heat demand fed colder than its return: it returned the water at the contract return (negative heat, and
-  the source's rerun never fired); it now lets it through at its own temperature;
-* boilers short of power with several responders: the return they booked was re-weighted by the delivered
-  flows only beyond 1 K; now down to TEMPERATURE_CONVERGENCE_THRESHOLD_C (same in the heat pump and the
-  heat exchanger);
-* electric boiler held at min_p_kw with no usable lift, or with allow_stop=False and no flow: it booked heat
-  the water did not carry; it now raises its outlet temperature / runs at its previous lift.
-
-See also test_shs_hp_ecs_energy_balance.py (heat pump that cannot run).
+A model books its energy with the temperature and mass flow it really receives, never with the one it requested
+(responder side) or the return its responders promised (initiator side). Each test drives one model into such a
+branch and asserts that both sides of the boundary book the same energy.
 """
 
 import numpy as np
@@ -52,10 +41,8 @@ def _results(prosumer):
 
 @pytest.mark.parametrize("t_primary_c", [30.0, 38.0])
 def test_heat_exchanger_with_a_too_cold_primary_books_what_the_demand_receives(t_primary_c):
-    """Primary at 30 or 38 degC, demand asking 40 degC feed / 35 degC return: with a 5 K pinch the secondary
-    cannot leave above 33 degC, below the demand return. The exchanger first guesses a lower secondary inlet;
-    the demand, fed colder than its return, must let the water through at its own temperature (it used to
-    return it at the 35 degC contract and book -400 kW), so the rerun settles on no exchange on both sides."""
+    """Primary at 30 or 38 degC for a 40/35 degC demand: the secondary cannot leave above the demand return, so
+    the demand lets the water through at its own temperature and both sides book no exchange."""
     prosumer, period, cp = _prosumer({"t_feed_in_c": [t_primary_c], "q_demand_kw": [200.0]})
     hx = create_controlled_heat_exchanger(prosumer, period=period, level=1, order=0, name="hx",
                                           t_1_in_nom_c=80, t_1_out_nom_c=40, t_2_in_nom_c=17, t_2_out_nom_c=57,
@@ -80,9 +67,8 @@ def test_heat_exchanger_with_a_too_cold_primary_books_what_the_demand_receives(t
 @pytest.mark.parametrize("kind", ["electric", "gas"])
 @pytest.mark.parametrize("q2_kw, max_kw", [(5.0, 102.5), (30.0, 110.0)])
 def test_boiler_short_of_power_books_the_heat_its_two_demands_receive(kind, q2_kw, max_kw):
-    """One boiler short of power for two demands (100 kW at 70/30 degC, q2 at 70/50 degC): it must book its heat
-    on the return of the flows it really delivers. It used to keep the return mix of the REQUESTED flows unless
-    re-weighting moved it by more than 1 K (+1.2 kW created in the first case, +1.4 kW in the second)."""
+    """One boiler short of power for two demands (100 kW at 70/30 degC, q2 at 70/50 degC) books its heat on the
+    return of the flows it really delivers."""
     prosumer, period, cp = _prosumer({"q1": [100.0], "q2": [q2_kw]})
     if kind == "electric":
         b = create_controlled_electric_boiler(prosumer, period=period, level=1, order=0, max_p_kw=max_kw,
@@ -109,32 +95,17 @@ def test_boiler_short_of_power_books_the_heat_its_two_demands_receive(kind, q2_k
         f"the demands receive {q_received:.3f} kW")
 
 
-def test_electric_boiler_at_min_power_hands_over_the_heat_it_books():
-    """Demand of 0.2 kW over a 0.5 mK lift, boiler min power 20 kW: the boiler used to book 20 kW (and 20 kW of
-    electricity) while the stream it delivered at the requested temperatures carried 0.2 kW. It now raises its
-    outlet temperature so the water carries the 20 kW (the demand is over-served, as with the gas boiler)."""
-    prosumer, period, cp = _prosumer({"q": [0.2, 0.2]}, n_steps=2)
+@pytest.mark.parametrize("q_kw, t_feed_c, t_return_c, boiler_kwargs", [
+    ([0.2, 0.2], 30.0005, 30.0, {}),                    # no usable lift: the outlet rises to carry the 20 kW
+    ([50.0, 0.0, 0.0], 70.0, 30.0, {"allow_stop": False}),  # no demand: runs at its previous lift
+], ids=["no-lift", "cannot-stop"])
+def test_electric_boiler_at_min_power_hands_over_the_heat_it_books(q_kw, t_feed_c, t_return_c, boiler_kwargs):
+    """A boiler held at its 20 kW minimum power books only the heat its water carries to the demand."""
+    prosumer, period, cp = _prosumer({"q": q_kw}, n_steps=len(q_kw))
     b = create_controlled_electric_boiler(prosumer, period=period, level=1, order=0, max_p_kw=100, min_p_kw=20,
-                                          efficiency_percent=100, overflow_strategy="cap")
-    hd = create_controlled_heat_demand(prosumer, period=period, level=1, order=1, t_feed_demand_c=30.0005,
-                                       t_return_demand_c=30.0)
-    GenericMapping(container=prosumer, initiator_id=cp, initiator_column="q", responder_id=hd,
-                   responder_column="q_demand_kw", order=0)
-    FluidMixMapping(container=prosumer, initiator_id=b, responder_id=hd, order=0)
-    run_timeseries(prosumer, period, False)
-    b_df, hd_df = _results(prosumer)
-    gap = (b_df.q_kw - hd_df.q_received_kw).abs()
-    assert (gap <= TOL_KW).all(), f"boiler books {b_df.q_kw.values} kW, demand receives {hd_df.q_received_kw.values} kW"
-
-
-def test_electric_boiler_that_cannot_stop_books_no_heat_it_does_not_deliver():
-    """Demand 50 kW then 0: with allow_stop=False the boiler used to keep booking 20 kW of heat at zero flow. It now
-    runs at its previous lift (as the gas boiler does), so the 20 kW reach the demand."""
-    prosumer, period, cp = _prosumer({"q": [50.0, 0.0, 0.0]}, n_steps=3)
-    b = create_controlled_electric_boiler(prosumer, period=period, level=1, order=0, max_p_kw=100, min_p_kw=20,
-                                          efficiency_percent=100, overflow_strategy="cap", allow_stop=False)
-    hd = create_controlled_heat_demand(prosumer, period=period, level=1, order=1, t_feed_demand_c=70,
-                                       t_return_demand_c=30)
+                                          efficiency_percent=100, overflow_strategy="cap", **boiler_kwargs)
+    hd = create_controlled_heat_demand(prosumer, period=period, level=1, order=1, t_feed_demand_c=t_feed_c,
+                                       t_return_demand_c=t_return_c)
     GenericMapping(container=prosumer, initiator_id=cp, initiator_column="q", responder_id=hd,
                    responder_column="q_demand_kw", order=0)
     FluidMixMapping(container=prosumer, initiator_id=b, responder_id=hd, order=0)

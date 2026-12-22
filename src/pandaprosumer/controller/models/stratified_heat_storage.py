@@ -5,12 +5,10 @@ Module containing the StratifiedHeatStorageController class.
 import numpy as np
 
 from pandaprosumer.constants import CELSIUS_TO_K
-from pandaprosumer.controller.models.fluid_mix_heat_storage import (  # noqa: F401 (constants re-exported)
-    MIN_CHARGE_DELTA_T_K, MIN_USEFUL_MARGIN_K, WATER_FREEZING_POINT_C, FluidMixHeatStorageController,
-)
+from pandaprosumer.controller.models.fluid_mix_heat_storage import MIN_CHARGE_DELTA_T_K, FluidMixHeatStorageController
 from pandaprosumer.controller.models.shs_ports import (
-    HEIGHT_PARAMS, PORTS, auto_discharge_layer, auto_inlet_layer, layer_at_height, mix_inverted_layers,
-    parse_auto_ports, ports_resolution_in_time,
+    HEIGHT_PARAMS, PORTS, auto_discharge_layer, auto_inlet_layer, default_port_layers, layer_at_height,
+    mix_inverted_layers, parse_auto_ports, ports_resolution_in_time,
 )
 
 
@@ -40,9 +38,13 @@ class StratifiedHeatStorageController(FluidMixHeatStorageController):
     :param stratified_heat_storage_object: The stratified heat storage object
     :param order: The order of the controller
     :param level: The level of the controller
-    :param init_soc: Initial state of charge
+    :param init_layer_temps_c: Initial layer temperatures (°C), bottom first, or one temperature for all the
+        layers; ``t_ext_c`` by default
+    :param plot: Keep the layers' history for debugging
+    :param bypass: Serve the demand straight from the received stream (else everything goes through the tank)
     :param in_service: The in-service status of the controller
     :param index: The index of the controller
+    :param name: The name of the controller
     :param kwargs: Additional keyword arguments
     """
 
@@ -94,15 +96,11 @@ class StratifiedHeatStorageController(FluidMixHeatStorageController):
         self.U1_w_per_m2k = self.UN_w_per_m2k = self.U_w_per_m2k
 
         self.dz_m = self.H_m / self.N_l  # 𝛥z (layer high)
-        self._ports = (self.N_l - 1, 0, self.N_l - 1, 0)  # (charge_in, charge_out, discharge_out, discharge_in)
+        self._ports = default_port_layers(self.N_l)
 
         # Heat exchange areas with the environment: every layer loses through its
         # lateral surface (perimeter · dz); the bottom layer (1) and the top layer
         # (N) additionally through the end disc A, so the tank total is 2A + N·S_lat.
-        # (Until 2026-09-09 S1 = Sl = A + S_lat and SN = S_lat: the cross-section
-        # was counted on every interior layer and the top disc was missing — with
-        # 20 layers the applied UA was ≈ 2× the cylinder's. See
-        # tests/models/test_shs_loss_surfaces.py.)
         s_lateral_m2 = perimeter_m * self.dz_m
         self.Sl_m2 = s_lateral_m2                     # interior layers
         self.S1_m2 = self.SN_m2 = self.A_m2 + s_lateral_m2   # bottom / top layers
@@ -119,21 +117,8 @@ class StratifiedHeatStorageController(FluidMixHeatStorageController):
             self.mdot_charge_tab_kg_per_s = []
             self.mdot_discharge_tab_kg_per_s = []
 
-    def _effective_max_dt_s(self, prosumer,
-                            mdot_charge_kg_per_s,
-                            mdot_discharge_kg_per_s,
-                            rho_kg_per_m3=None):
-        """Return the per-substep time-step used by the TVD solver.
-
-        - numeric -> use the pinned value unchanged.
-        - ``None`` / ``NaN`` (legacy default) -> use ``self.resol`` (no
-          sub-stepping). Preserves the historic behaviour of every test
-          that relied on the default.
-
-        ``mdot_charge_kg_per_s``, ``mdot_discharge_kg_per_s`` and
-        ``rho_kg_per_m3`` are accepted for forward-compatibility with a
-        future CFL-based auto-derivation; today they are unused.
-        """
+    def _effective_max_dt_s(self, prosumer):
+        """Sub-step of the layer solver (s): ``max_dt_s``, or the whole step when unset."""
         user_max_dt = self._get_element_param(prosumer, 'max_dt_s')
         if user_max_dt is None or (isinstance(user_max_dt, float) and np.isnan(user_max_dt)):
             return float(self.resol)
@@ -148,9 +133,8 @@ class StratifiedHeatStorageController(FluidMixHeatStorageController):
         Kept in ``self._ports`` for the plug-flow helpers and the layer solver.
         """
         n = self.N_l
-        defaults = {"charge_in": n - 1, "charge_out": 0, "discharge_out": n - 1, "discharge_in": 0}
         layers = {port: layer_at_height(self._get_element_param(prosumer, HEIGHT_PARAMS[port]), n, self.dz_m, default)
-                  for port, default in defaults.items()}
+                  for port, default in zip(PORTS, default_port_layers(n))}
         auto = parse_auto_ports(self._get_element_param(prosumer, 'auto_ports'))
         temps_c = self._layer_temps_c
         if "charge_in" in auto and not np.isnan(t_charge_c):
@@ -173,8 +157,7 @@ class StratifiedHeatStorageController(FluidMixHeatStorageController):
         """
         Charge mass flow (kg/s) that pushes out, over one step, every bottom layer still more than
         ``MIN_CHARGE_DELTA_T_K`` under ``t_charge_in_c`` (plug flow from the top). Layers within that margin
-        are full: counting them asked a full tank (layers a few mK under the target) for a whole tank volume
-        per step, which the source delivered and the tank could not hold.
+        count as full, so a full tank a few mK under the target asks for no charge.
         """
         order = self._charge_order()
         cold = np.flatnonzero(np.asarray(self._layer_temps_c, dtype=float)[order] < t_charge_in_c - MIN_CHARGE_DELTA_T_K)
@@ -257,22 +240,6 @@ class StratifiedHeatStorageController(FluidMixHeatStorageController):
         return (charge_in == discharge_out and charge_out == discharge_in
                 and t_charge_in_c >= self._layer_temps_c[discharge_out] - 1e-9)
 
-    def _get_max_stored_energy_kwh(self, extraction_temp_c, t_charge_c):
-        """
-        Maximal storable energy E if charging at the temperature temp_charge_c.
-        Calculated by comparing a case with uniform temperature to the initial state. See equation (8) in the paper
-
-        :param extraction_temp_c: Useful Extraction temperature (only energy above this level is considered) (°C)
-        :param t_charge_c: Temperature charge (°C)
-        :return: Maximum storable energy E (kWh)
-        """
-        # 3.6e6 is the conversion factor from J to kWh
-        ret = sum([float(self.fluid.get_density(CELSIUS_TO_K + t_charge_c)) * self.A_m2 *
-                   float(self.fluid.get_heat_capacity(CELSIUS_TO_K + t_charge_c)) *
-                   (t_charge_c - self.init_layer_temps_c[z]) * self.dz_m
-                   for z in range(self.N_l) if t_charge_c >= extraction_temp_c - .1]) / 3.6e6
-        return ret
-
     def _exchange(self, prosumer, mdot_charge_kg_per_s, t_received_in_c, mdot_discharge_kg_per_s,
                   t_discharge_out_c, t_demand_in_c):
         """
@@ -285,29 +252,19 @@ class StratifiedHeatStorageController(FluidMixHeatStorageController):
         rho_kg_per_m3 = self.fluid.get_density(CELSIUS_TO_K + np.mean(self._layer_temps_c))
         t_ext_c = self._get_element_param(prosumer, 't_ext_c')
 
-        max_dt_s = self._effective_max_dt_s(prosumer,
-                                            mdot_charge_kg_per_s,
-                                            mdot_discharge_kg_per_s,
-                                            rho_kg_per_m3)
+        max_dt_s = self._effective_max_dt_s(prosumer)
 
         charge_in, charge_out, discharge_out, discharge_in = self._ports
         # The heat the split sized for the demand, on the top layer
         discharge_heat_kgk_per_s = mdot_discharge_kg_per_s * max(0.0, t_discharge_out_c - t_demand_in_c)
 
-        # Charging and discharging at once through the same connections (charge inlet = discharge outlet,
-        # charge outlet = discharge inlet), the common flow short-circuits the tank: the charge water goes
-        # straight to the demand, the demand's return straight back to the source; only the net flow crosses
-        # the layers. Booking each outlet as if the other stream did not exist (the discharge drawn from the
-        # start-of-step layers, colder than the charge entering the same layer) handed the demand lukewarm
-        # water while the layers were heated by the full charge: a game tank charged with 440 kW gave 140 kW
-        # at 51 degC to the network, its stored energy flat, ~300 kW lost every hour. Only a charge at least as
-        # warm as the outlet layer reaches the outlet straight: a colder one sinks into the tank.
-        mdot_short_kg_per_s = 0.0
-        delta_t_short_c = t_received_in_c - t_demand_in_c
-        if (self._short_circuits(t_received_in_c) and mdot_charge_kg_per_s > 0
-                and discharge_heat_kgk_per_s > 0 and delta_t_short_c > 1e-9):
-            mdot_short_kg_per_s = min(mdot_charge_kg_per_s, discharge_heat_kgk_per_s / delta_t_short_c)
-            discharge_heat_kgk_per_s -= mdot_short_kg_per_s * delta_t_short_c
+        # Charging and discharging at once through the same connections short-circuits the tank: the charge
+        # water goes straight to the demand, the demand's return straight back to the source; only the net flow
+        # crosses the layers (see ``_short_circuits``).
+        mdot_short_kg_per_s = self._short_circuit_flow(mdot_charge_kg_per_s, discharge_heat_kgk_per_s,
+                                                       t_received_in_c, t_demand_in_c)
+        if mdot_short_kg_per_s > 0:
+            discharge_heat_kgk_per_s -= mdot_short_kg_per_s * (t_received_in_c - t_demand_in_c)
         mdot_charge_net_kg_per_s = mdot_charge_kg_per_s - mdot_short_kg_per_s
 
         # What leaves the tank over the step (plug flow from the start-of-step layers), not the bottom / top
@@ -317,7 +274,6 @@ class StratifiedHeatStorageController(FluidMixHeatStorageController):
         if mdot_charge_net_kg_per_s > 0 and t_charge_out_c >= t_received_in_c:
             # A charge no warmer than the water it would push out only cools the tank (a top-entering
             # stream colder than the stratification): it passes by, back to the source, without exchange.
-            # ToDo: enter at the layer of its own temperature (charge inlet height)
             mdot_charge_tank_kg_per_s = 0.0
             t_charge_out_c = t_received_in_c
         mdot_discharge_tank_kg_per_s = 0.0

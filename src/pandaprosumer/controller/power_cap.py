@@ -1,6 +1,6 @@
 """
-Time-varying power caps: an optional controller input that lowers an element's maximum power for one
-time step (e.g. a grid operator's flexibility call mapped from a schedule profile).
+Optional per-step setpoint inputs: power caps that lower an element's maximum power for one time step,
+and the storage mass-flow setpoints.
 """
 
 import numpy as np
@@ -8,9 +8,9 @@ import numpy as np
 
 def _setpoint(controller, input_name):
     """
-    The cap carried by the input ``input_name`` for this time step, or NaN when none applies.
+    The setpoint carried by the input ``input_name`` for this time step, or NaN when none applies.
 
-    NaN (input not mapped, or not declared by a custom data model) or a negative value means "no cap" —
+    NaN (input not mapped, or not declared by a custom data model) or a negative value means "no setpoint":
     a time-series driver cannot emit NaN, so a negative value is how it opts out on a given step.
     """
     if input_name not in controller.input_columns:

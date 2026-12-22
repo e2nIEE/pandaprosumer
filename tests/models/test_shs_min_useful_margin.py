@@ -1,17 +1,13 @@
-"""Stratified heat storage — the min_useful_temp_c gate on the residual discharge.
+"""Stratified heat storage: the min_useful_temp_c gate on the residual discharge.
 
-The tank asks its source to charge it AT ``min_useful_temp_c``, so a full tank sits exactly on that
-threshold and any wall loss leaves its top layer a few mK below it. A strict ``top >= min_useful`` gate
-then refuses the residual discharge exactly when the source falls short (observed in
-``test_1heatpump_1stratifiedheatstorage_1heatdemand_mapping``: ~617 kWh in a tank whose top sat at
-79.998 °C against an 80 °C threshold, 179 kW of demand left uncovered). The gate keeps a
-``MIN_USEFUL_MARGIN_K`` margin below the threshold.
+A full tank sits on ``min_useful_temp_c`` (it is charged at it), so a wall loss leaves its top a few mK below. The
+gate keeps a ``MIN_USEFUL_MARGIN_K`` margin, otherwise a full tank refuses to serve exactly when its source falls short.
 """
 import numpy as np
 import pytest
 
 from pandaprosumer import create_empty_prosumer_container, create_period, create_controlled_stratified_heat_storage
-from pandaprosumer.controller.models.stratified_heat_storage import MIN_USEFUL_MARGIN_K
+from pandaprosumer.controller.models.fluid_mix_heat_storage import MIN_USEFUL_MARGIN_K
 
 
 def _controller():

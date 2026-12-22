@@ -64,9 +64,9 @@ def test_auto_layers():
 
 
 def test_plug_order_runs_from_the_outlet_towards_the_inlet():
-    assert plug_order(N, BOTTOM, TOP) == list(range(N))
-    assert plug_order(N, TOP, BOTTOM) == list(range(N - 1, -1, -1))
-    assert plug_order(N, 10, 30) == list(range(10, 31))  # the layers below 10 are not flushed
+    assert plug_order(BOTTOM, TOP) == list(range(N))
+    assert plug_order(TOP, BOTTOM) == list(range(N - 1, -1, -1))
+    assert plug_order(10, 30) == list(range(10, 31))  # the layers below 10 are not flushed
 
 
 @pytest.mark.parametrize("ports", [DEFAULT, (30, 5, 40, 10), (TOP, BOTTOM, 25, BOTTOM), (20, 20, TOP, BOTTOM),
@@ -136,7 +136,6 @@ def test_an_inverted_tank_mixes_within_one_sub_step():
 
 
 @pytest.mark.parametrize("ports, mdot_charge, t_charge_c, mdot_discharge, t_return_c, what", [
-    (DEFAULT, 0., 80., .5, 60., "a return hotter than the bottom rises through the cold layers"),
     (DEFAULT, 1., 40., 0., 30., "a charge colder than the top sinks through the hot layers"),
     ((TOP, BOTTOM, TOP, 25), 0., 80., .5, 40., "a mid-height return colder than its layer sinks"),
     ((25, BOTTOM, TOP, BOTTOM), 1., 75., 0., 30., "a mid-height charge hotter than its layer rises"),
@@ -152,9 +151,11 @@ def test_inflows_that_invert_the_layers_are_mixed_by_buoyancy(ports, mdot_charge
     assert temps_c.max() <= max(STRATIFIED.max(), t_charge_c, t_return_c) + 1e-6
 
 
-def test_a_hot_return_at_the_bottom_warms_the_cold_layers_not_only_the_bottom_one():
-    """60 °C into a 30..80 °C bottom: without buoyancy the 60 °C water would sit under 31 °C water."""
-    temps_c, _ = _hour(STRATIFIED, DEFAULT, 0., 80., .5, 60.)
+def test_a_hot_return_at_the_bottom_rises_through_the_cold_layers():
+    """60 °C into a 30..80 °C bottom rises as one mixed block, at constant heat, and the profile stays monotone."""
+    temps_c, brought_kwh = _hour(STRATIFIED, DEFAULT, 0., 80., .5, 60.)
+    assert _is_monotone(temps_c)
+    assert _energy_kwh(temps_c) - _energy_kwh(STRATIFIED) == pytest.approx(brought_kwh, abs=0.01)
     warmed = np.flatnonzero(temps_c > STRATIFIED + 1.)
     assert warmed.size > 1 and warmed[0] == BOTTOM
     assert temps_c[BOTTOM] == pytest.approx(temps_c[warmed[-1]], abs=1e-6)  # one mixed block

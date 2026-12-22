@@ -61,9 +61,9 @@ def test_producer_label_check_needs_the_fluid_cp(controller):
     (51.0, 51.01, 13.0, False),    # within the 1 kW tolerance
 ])
 def test_responder_returns_what_it_promised(controller, t_keep_return_c, t_return_c, mdot, leaks):
-    prosumer, ctrl = controller
+    _, ctrl = controller
     ctrl.t_keep_return_c = t_keep_return_c
-    found = _leaks(lambda: ctrl._check_return_contract(prosumer, t_return_c, mdot, CP))
+    found = _leaks(lambda: ctrl._check_return_contract(t_return_c, mdot, CP))
     assert bool(found) is leaks, [str(w.message) for w in found]
     if leaks:
         assert f"{mdot * CP * (t_keep_return_c - t_return_c):.3f} kW" in str(found[0].message)
