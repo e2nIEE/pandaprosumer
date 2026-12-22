@@ -3,6 +3,7 @@ import numpy as np
 from pandaprosumer import create_empty_prosumer_container, create_period, create_electric_boiler, create_controlled_electric_boiler
 from pandaprosumer.controller.models.electric_boiler import _calculate_electric_boiler_temp
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
+from pandaprosumer.library.fluid_mixing import enthalpy_change_j_per_kg
 
 
 def _default_argument():
@@ -629,3 +630,25 @@ def test_controller_max_p_kw_setpoint_caps_the_power(setpoint, expected_p_kw):
     controller.inputs[0, controller.input_columns.index("max_p_kw_setpoint")] = setpoint
     controller.control_step(prosumer)
     assert controller.step_results[0][4] == pytest.approx(expected_p_kw, abs=1e-2)
+
+
+@pytest.mark.parametrize("min_params", [{}, {"min_p_kw": 400, "allow_stop": False}], ids=["free", "held_at_min"])
+def test_capped_outlet_books_the_heat_its_flow_carries(min_params):
+    """Asked 95 degC from 20 degC and capped at 60 degC, the boiler books the heat its flow carries; held at its
+    minimum, it keeps 400 kW by raising its flow."""
+    prosumer = create_empty_prosumer_container()
+    idx = create_controlled_electric_boiler(prosumer, period=_default_period(prosumer), max_p_kw=500, max_t_out_c=60,
+                                            overflow_strategy="cap", **min_params)
+    boiler = prosumer.controller.iloc[idx].object
+    boiler.t_m_to_deliver = lambda x: (95., 20., [1.5])
+    boiler.time_step(prosumer, "2020-01-01 00:00:00")
+    boiler.control_step(prosumer)
+
+    q_kw, mdot_kg_per_s, t_in_c, t_out_c = boiler.step_results[0][:4]
+    assert t_out_c == pytest.approx(60.)
+    assert q_kw > 0
+    assert q_kw == pytest.approx(mdot_kg_per_s * enthalpy_change_j_per_kg(prosumer.fluid, t_in_c, t_out_c) / 1e3,
+                                 rel=1e-9)
+    if min_params:
+        assert q_kw == pytest.approx(400.)
+        assert mdot_kg_per_s > 1.5
