@@ -6,7 +6,8 @@ Installation
 Requirements
 ------------
 pandaprosumer supports Python 3.10 to 3.14. It requires pandapower >= 3.3.3 and pandapipes >= 0.14.0, which pip installs
-automatically.
+automatically. The tutorials read their input data from Excel files, which needs openpyxl: install it with
+``pip install openpyxl``, or install the ``test`` extra (``pip install "pandaprosumer[test]"``), which includes it.
 
 Through pip
 ------------

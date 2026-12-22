@@ -61,8 +61,7 @@ class MappedController(Controller):
         """
         Initializes the BasicProsumerController.
         """
-        # pandapower >= 3.3 Controller takes no **kwargs (older versions accepted and ignored them),
-        # so the extra keyword arguments of the prosumer controllers are not forwarded.
+        # pandapower >= 3.3 Controller rejects **kwargs, so they are not forwarded
         super().__init__(container, name=name, in_service=in_service, order=order, level=level, index=index,
                          recycle=False, drop_same_existing_ctrl=drop_same_existing_ctrl, initial_run=True,
                          overwrite=overwrite, matching_params=matching_params)
@@ -335,10 +334,7 @@ class MappedController(Controller):
     def _controller_level(container, controller):
         """
         Returns the level of a controller in the controller table of a container.
-
-        The row is found by identity: ``==`` on pandapower controllers compares all their attributes recursively
-        (DeepDiff), which is slow, warns on Python >= 3.13 and would match a distinct controller with the same
-        parameters.
+        The row is found by identity: ``==`` would match a distinct controller with the same parameters.
 
         :param container: The container object
         :param controller: The controller object
