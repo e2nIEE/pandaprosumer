@@ -546,10 +546,10 @@ class StratifiedHeatStorageController(BasicProsumerController):
                 # anchored on its energy, and never more than the setpoint asked.
                 if not self.mdot_previous_in_kg_per_s < mdot_required_kg_per_s - 1e-9:
                     return t_required_in_c, t_required_out_c, mdot_required_kg_per_s
+                e_bypass_demand_kgk_per_s = mdot_bypass_demand_kg_per_s * (t_demand_out_c - t_demand_in_c)
                 return self._forced_charge_reapply_request(mdot_charge_kg_per_s,
                                                            (t_required_in_c, t_required_out_c, mdot_required_kg_per_s),
-                                                           mdot_bypass_demand_kg_per_s * delta_t_demand_c,
-                                                           t_demand_in_c)
+                                                           e_bypass_demand_kgk_per_s, t_demand_in_c)
             # The bypass share of the demand (all of it unless a forced discharge carries part of it).
             return self._reapply_request(prosumer, t_demand_out_c, t_demand_in_c, mdot_bypass_demand_kg_per_s,
                                          t_charge_out_c,
@@ -1114,7 +1114,7 @@ class StratifiedHeatStorageController(BasicProsumerController):
             # If the actual output temperature is the same as the promised one, the storage is correctly applied.
             # Also break out when the reapply loop has stagnated -- see comment above. Then the return differs from
             # the promise the sources booked against: say so (EnergyLeakWarning) rather than lose it silently.
-            self._check_return_contract(t_received_out_c, mdot_received_kg_per_s,
+            self._check_return_contract(prosumer, t_received_out_c, mdot_received_kg_per_s,
                                         float(self.fluid.get_heat_capacity(
                                             CELSIUS_TO_K + (t_received_out_c + self.t_keep_return_c) / 2)) / 1e3)
             self.finalize(prosumer, result, result_fluid_mix)
