@@ -50,9 +50,9 @@ class TestHeatPump:
         expected_columns = ["name", "delta_t_evap_c", "carnot_efficiency", "pinch_c", "delta_t_hot_default_c",
                             "max_p_comp_kw", "min_p_comp_kw", "max_ramp_up_kw_per_s", "max_ramp_down_kw_per_s",
                             "max_t_cond_out_c", "max_cop", "min_on_time_s", "min_off_time_s", "cond_fluid", "evap_fluid", "mode",
-                            "in_service", "overflow_strategy"]
+                            "in_service", "overflow_strategy", "evap_boost_k"]
         expected_values = [None, 15., .5, np.nan, 5, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan,
-                           'water', 'water', 'lorenz', True, 'dump_proportional']
+                           'water', 'water', 'lorenz', True, 'dump_proportional', np.nan]
 
         assert sorted(prosumer.heat_pump.columns) == sorted(expected_columns)
 
@@ -77,7 +77,8 @@ class TestHeatPump:
                   'max_cop': 5,
                   'min_on_time_s': 6 * 3600,
                   'min_off_time_s': 3 * 3600,
-                  'evap_fluid': 'air'}
+                  'evap_fluid': 'air',
+                  'evap_boost_k': 10.}
 
         hp_idx = create_heat_pump(prosumer, name='foo', in_service=False, custom='test', index=4, **params)
         assert hasattr(prosumer, "heat_pump")
@@ -88,9 +89,9 @@ class TestHeatPump:
         expected_columns = ["name", "delta_t_evap_c", "carnot_efficiency", "pinch_c", "delta_t_hot_default_c",
                             "max_p_comp_kw", "min_p_comp_kw", "max_ramp_up_kw_per_s", "max_ramp_down_kw_per_s",
                             "max_t_cond_out_c", "max_cop", "min_on_time_s", "min_off_time_s", "cond_fluid", "evap_fluid", "mode",
-                            "in_service", "overflow_strategy", "custom"]
+                            "in_service", "overflow_strategy", "evap_boost_k", "custom"]
         expected_values = ['foo', 15., .5, 5., 10., 300, 10, .02, .03, 80, 5, 6 * 3600, 3 * 3600, 'water', 'air', 'lorenz',
-                           False, 'dump_proportional', 'test']
+                           False, 'dump_proportional', 10., 'test']
         assert sorted(prosumer.heat_pump.columns) == sorted(expected_columns)
         assert prosumer.heat_pump.iloc[0].values == pytest.approx(expected_values)
 
@@ -114,7 +115,7 @@ class TestHeatPump:
         hp_controller_idx = create_controlled_heat_pump(prosumer, order=0, period=_default_period(prosumer), **_default_argument())
         hp_controller = prosumer.controller.iloc[hp_controller_idx].object
 
-        input_columns_expected = ["t_evap_in_c", "max_p_comp_kw_setpoint"]
+        input_columns_expected = ["t_evap_in_c", "max_p_comp_kw_setpoint", "mdot_evap_source_kg_per_s"]
         assert hp_controller.input_columns == input_columns_expected
 
     def test_controller_mode_lorenz(self):
@@ -1230,7 +1231,42 @@ def _water_heat_kw(mdot_kg_per_s, t_from_c, t_to_c):
     return mdot_kg_per_s * enthalpy_change_j_per_kg(call_lib('water'), t_from_c, t_to_c) / 1e3
 
 
+_SOURCE = {'t_c': 30., 'mdot_kg_per_s': 12.}
 _BOILER = {'max_q_kw': 1000., 'efficiency_percent': 92.}
+
+
+class TestHeatPumpEvaporatorSeriesBoost:
+    """
+    ``evap_boost_k`` with a mapped source stream (``t_evap_in_c`` + ``mdot_evap_source_kg_per_s``) and a unit on
+    the evaporator's fluid input: the source stream flows through the unit, which raises it by the boost, then
+    through the evaporator.
+    """
+
+    def test_evap_boost_k_defaults_to_off(self):
+        prosumer = create_empty_prosumer_container()
+        create_period(prosumer, 1)
+        create_heat_pump(prosumer)
+        assert np.isnan(prosumer.heat_pump.iloc[0]['evap_boost_k'])
+
+    def test_controller_declares_the_source_flow_input(self):
+        prosumer = create_empty_prosumer_container()
+        idx = create_controlled_heat_pump(prosumer, order=0, period=_default_period(prosumer))
+        assert 'mdot_evap_source_kg_per_s' in prosumer.controller.iloc[idx].object.input_columns
+
+    def test_source_only_heat_pump_is_unchanged_by_the_boost_parameter(self):
+        """No unit on the evaporator: the boost has nothing to heat, the source stream feeds the evaporator."""
+        plain = _run_plant(300., _GAME_HP, source={'t_c': 30.})
+        boosted = _run_plant(300., {**_GAME_HP, 'evap_boost_k': 10.}, source={'t_c': 30.})
+        pd.testing.assert_frame_equal(plain['hp'], boosted['hp'])
+        assert plain['hp']['t_evap_in_c'].tolist() == [30., 30.]
+        assert plain['hd']['q_uncovered_kw'].abs().max() < 1e-6
+
+    def test_without_the_source_flow_the_boost_is_off(self):
+        """``t_evap_in_c`` mapped but no source flow: the unit is the evaporator's source, as without the boost."""
+        boosted = _run_plant(300., {**_GAME_HP, 'evap_boost_k': 10., 'delta_t_hot_default_c': 45.},
+                             boiler=_BOILER)
+        plain = _run_plant(300., {**_GAME_HP, 'delta_t_hot_default_c': 45.}, boiler=_BOILER)
+        pd.testing.assert_frame_equal(plain['hp'], boosted['hp'])
 
 
 class TestHeatPumpUnitAsSource:

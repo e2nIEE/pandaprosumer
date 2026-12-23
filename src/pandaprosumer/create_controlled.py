@@ -233,6 +233,7 @@ def create_controlled_heat_pump(prosumer,
                                 cond_fluid=None,
                                 evap_fluid=None,
                                 mode='lorenz',
+                                evap_boost_k=np.nan,
                                 name=None,
                                 index=None,
                                 in_service=True,
@@ -287,6 +288,10 @@ def create_controlled_heat_pump(prosumer,
 
             **mode** (str, default 'lorenz') - COP calculation mode. Options: 'lorenz' (log-mean condenser and \
             evaporator temperatures) or 'carnot' (condenser outlet temperature only) (case insensitive)
+
+            **evap_boost_k** (float, default NaN = off) - Series boost of the evaporator source [K]: with the \
+                inputs ``t_evap_in_c`` and ``mdot_evap_source_kg_per_s`` mapped, the unit on the evaporator's \
+                fluid input heats the source stream by this much before the evaporator (see create_heat_pump)
 
             **level** (int, default 0) - The level of the controller
 

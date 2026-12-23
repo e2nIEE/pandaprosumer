@@ -116,6 +116,7 @@ def create_heat_pump(prosumer,
                      evap_fluid=None,
                      mode='lorenz',
                      overflow_strategy='dump_proportional',
+                     evap_boost_k=np.nan,
                      name=None,
                      index=None,
                      in_service=True,
@@ -169,6 +170,11 @@ def create_heat_pump(prosumer,
         evaporator temperatures, so a colder return raises the COP) or 'carnot' (condenser outlet temperature \
         only) (case insensitive)
 
+        **evap_boost_k** (float, default NaN = off) - Series boost of the evaporator source [K]. With the source \
+        stream mapped (inputs ``t_evap_in_c`` and ``mdot_evap_source_kg_per_s``), the unit on the evaporator's \
+        fluid input is asked at every step to heat that stream from ``t_evap_in_c`` to ``t_evap_in_c + \
+        evap_boost_k``; the evaporator runs on what it delivered, mixed with the unheated rest of the stream.
+
     OUTPUT:
         **index** (int) - The unique ID of the created heat pump
 
@@ -195,11 +201,11 @@ def create_heat_pump(prosumer,
         zip(['name', 'pinch_c', 'delta_t_evap_c', 'carnot_efficiency', 'delta_t_hot_default_c', 'max_p_comp_kw',
              'min_p_comp_kw',  'max_ramp_up_kw_per_s', 'max_ramp_down_kw_per_s', 'max_t_cond_out_c',
              'max_cop', 'min_on_time_s', 'min_off_time_s', 'cond_fluid', 'evap_fluid', 'mode', 'overflow_strategy',
-             'in_service'],
+             'in_service', 'evap_boost_k'],
             [name, pinch_c, delta_t_evap_c, carnot_efficiency, delta_t_hot_default_c, max_p_comp_kw,
              min_p_comp_kw, max_ramp_up_kw_per_s, max_ramp_down_kw_per_s, max_t_cond_out_c,
              max_cop, min_on_time_s, min_off_time_s, cond_fluid, evap_fluid, mode, overflow_strategy,
-             in_service])
+             in_service, evap_boost_k])
     )
 
     _set_entries(prosumer, "heat_pump", index, entries={**entries, **kwargs})
