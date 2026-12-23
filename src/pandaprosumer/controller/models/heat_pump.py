@@ -57,7 +57,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
             self.evap_fluid = call_lib(evap_fluid)
         else:
             self.evap_fluid = prosumer.fluid
-        # FixMe: Does it works when evap fluid is a gas (e.g. air) ?
+        # Any pandapipes fluid, a gas such as air included (see test_short_air_evaporator_books_heat_with_the_air_heat_capacity)
         self.t_previous_evap_out_c = np.nan
         self.t_previous_evap_in_c = np.nan
         self.mdot_previous_evap_kg_per_s = np.nan
