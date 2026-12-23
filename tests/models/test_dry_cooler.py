@@ -485,3 +485,18 @@ class TestDryCoolerFanLimits:
         res = _run_step([2, 80, 80, 20, np.nan], min_fan_speed_pct=30, min_p_fan_kw=2., max_fan_speed_pct=10,
                         max_p_fan_kw=.02)
         assert [res["p_fans_kw"], res["n_rpm"], res["mdot_air_m3_per_h"]] == pytest.approx([0, 0, 0])
+
+    def test_table_without_limit_columns(self):
+        """A dry cooler table saved before the limit columns existed runs as if no limit were set."""
+        prosumer = create_empty_prosumer_container()
+        dc_controller_idx = create_controlled_dry_cooler(prosumer, period=_default_period(prosumer),
+                                                         **_default_argument())
+        prosumer.dry_cooler = prosumer.dry_cooler.drop(
+            columns=['min_fan_speed_pct', 'max_fan_speed_pct', 'min_p_fan_kw', 'max_p_fan_kw'])
+        dc_controller = prosumer.controller.iloc[dc_controller_idx].object
+        dc_controller.inputs = np.array([_DEMAND_INPUTS])
+        dc_controller.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY] = _DEMAND_INPUTS[1]
+        dc_controller.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY] = _DEMAND_INPUTS[0]
+        dc_controller.time_step(prosumer, "2020-01-01 00:00:00")
+        dc_controller.control_step(prosumer)
+        assert dc_controller.step_results[0] == pytest.approx(_DEMAND_RESULTS, rel=1e-4)
