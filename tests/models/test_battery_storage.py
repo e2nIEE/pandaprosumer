@@ -92,3 +92,11 @@ class TestBatteryStorage:
         results = pd.DataFrame(controller.res[0], columns=controller.result_columns)
         assert list(results["p_storage_kw"]) == pytest.approx([-20.0, -20.0, 30.0, 30.0])
         assert list(results["e_stored_kwh"]) == pytest.approx([70.0, 90.0, 60.0, 30.0])
+
+
+def test_element_with_an_explicit_index():
+    """The element row is looked up by its index label, not by its position in the table."""
+    prosumer, period = _prosumer()
+    index = _battery(prosumer, period, index=5)
+    result = _step(prosumer, index, 20.0)
+    assert result["p_storage_kw"] == pytest.approx(20.0)
