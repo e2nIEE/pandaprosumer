@@ -71,8 +71,8 @@ class TestElectricBoiler:
         create_electric_boiler(prosumer, **_default_argument())
         assert hasattr(prosumer, "electric_boiler")
         assert len(prosumer.electric_boiler) == 1
-        expected_columns = ["name", "max_p_kw", "min_p_kw", "max_ramp_up_kw_per_s", "max_ramp_down_kw_per_s", "efficiency_percent", "allow_stop", "max_t_out_c", "in_service", "overflow_strategy"]
-        expected_values = [None, 100, np.nan, np.nan, np.nan, 100, True, np.nan, True, 'dump_proportional']
+        expected_columns = ["name", "max_p_kw", "min_p_kw", "max_ramp_up_kw_per_s", "max_ramp_down_kw_per_s", "efficiency_percent", "allow_stop", "max_t_out_c", "min_on_time_s", "min_off_time_s", "in_service", "overflow_strategy"]
+        expected_values = [None, 100, np.nan, np.nan, np.nan, 100, True, np.nan, np.nan, np.nan, True, 'dump_proportional']
 
         assert sorted(prosumer.electric_boiler.columns) == sorted(expected_columns)
 
@@ -88,7 +88,10 @@ class TestElectricBoiler:
         params = {'max_p_kw': 250,
                   'max_ramp_up_kw_per_s': 0.02,
                   'max_ramp_down_kw_per_s': 0.03,
-                  'efficiency_percent': 75}
+                  'efficiency_percent': 75,
+                  'min_on_time_s': 6 * 3600,
+                  'min_p_kw': 20,
+                  'min_off_time_s': 3 * 3600}
 
         elb_idx = create_electric_boiler(prosumer, name='foo', in_service=False, custom='test', index=4, **params)
         assert hasattr(prosumer, "electric_boiler")
@@ -96,8 +99,8 @@ class TestElectricBoiler:
         assert elb_idx == 4
         assert prosumer.electric_boiler.index[0] == elb_idx
 
-        expected_columns = ["name", "max_p_kw", "min_p_kw", "max_ramp_up_kw_per_s", "max_ramp_down_kw_per_s", "efficiency_percent", "allow_stop", "max_t_out_c", "in_service", "overflow_strategy", "custom"]
-        expected_values = ['foo', 250, np.nan, 0.02, 0.03, 75, True, np.nan, False, 'dump_proportional', 'test']
+        expected_columns = ["name", "max_p_kw", "min_p_kw", "max_ramp_up_kw_per_s", "max_ramp_down_kw_per_s", "efficiency_percent", "allow_stop", "max_t_out_c", "min_on_time_s", "min_off_time_s", "in_service", "overflow_strategy", "custom"]
+        expected_values = ['foo', 250, 20, 0.02, 0.03, 75, True, np.nan, 6 * 3600, 3 * 3600, False, 'dump_proportional', 'test']
         assert sorted(prosumer.electric_boiler.columns) == sorted(expected_columns)
         assert prosumer.electric_boiler.iloc[0].values == pytest.approx(expected_values, nan_ok=True)
 
@@ -403,8 +406,8 @@ class TestElectricBoiler:
         create_electric_boiler(prosumer, **params)
         assert hasattr(prosumer, "electric_boiler")
         assert len(prosumer.electric_boiler) == 1
-        expected_columns = ["name", "max_p_kw", "min_p_kw", "max_ramp_up_kw_per_s", "max_ramp_down_kw_per_s", "efficiency_percent", "allow_stop", "max_t_out_c", "in_service", "overflow_strategy"]
-        expected_values = [None, 100, 10, np.nan, np.nan, 100, False, 75, True, 'dump_proportional']
+        expected_columns = ["name", "max_p_kw", "min_p_kw", "max_ramp_up_kw_per_s", "max_ramp_down_kw_per_s", "efficiency_percent", "allow_stop", "max_t_out_c", "min_on_time_s", "min_off_time_s", "in_service", "overflow_strategy"]
+        expected_values = [None, 100, 10, np.nan, np.nan, 100, False, 75, np.nan, np.nan, True, 'dump_proportional']
 
         assert sorted(prosumer.electric_boiler.columns) == sorted(expected_columns)
         assert prosumer.electric_boiler.iloc[0].values == pytest.approx(expected_values, nan_ok=True)

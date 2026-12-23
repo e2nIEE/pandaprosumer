@@ -45,6 +45,8 @@ These are the physical parameters required for the Electric Boiler element to en
    "efficiency_percent", "Boiler efficiency expressed as a percentage.", "%"
    "allow_stop", "Whether the boiler is allowed to stop completely (reach zero power) when there is zero demand. If False and min_p_kw is set, the boiler will operate at min_p_kw even with zero demand.", "Boolean"
    "max_t_out_c", "Maximum output temperature constraint. If the calculated output temperature exceeds this value, it will be limited to this temperature.", "Degree Celsius"
+   "min_on_time_s", "Minimum running time. Once started, the boiler cannot stop before it has run for this duration: until then it behaves as with ``allow_stop=False``. Requires a positive ``min_p_kw``. See :ref:`electric_boiler_min_on_off_time`.", "s"
+   "min_off_time_s", "Minimum stop time. Once stopped, the boiler cannot restart before it has been stopped for this duration: until then it delivers no heat, whatever the demand. See :ref:`electric_boiler_min_on_off_time`.", "s"
    "overflow_strategy", "How to dispatch surplus mass flow to responders when the boiler runs at ``min_p_kw`` but the demand asks for less. ``'dump_proportional'`` (default) splits the surplus across responders in proportion to their requests; ``'dump_on_last'`` pushes the surplus mass flow onto the last responder at the requested feed temperature; ``'cap'`` drops the surplus and raises ``t_out_c`` to keep energy balance. See :ref:`overflow_strategy`.", "str"
 
 
@@ -110,3 +112,10 @@ The model also supports additional constraints:
   shut down completely when there is zero demand - if ``allow_stop=False``, the boiler will operate at
   ``min_p_kw`` even with zero demand.
 
+.. _electric_boiler_min_on_off_time:
+
+Minimum Running and Stop Times
+------------------------------
+
+``min_on_time_s`` and ``min_off_time_s`` work as for the gas boiler (see :ref:`gas_boiler_min_on_off_time`):
+a boiler held on runs at ``min_p_kw``; a boiler held off also consumes no electricity.

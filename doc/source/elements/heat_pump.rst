@@ -49,6 +49,8 @@ Input Static Data
     "max_ramp_down_kw_per_s", "Maximum ramp-down rate of electrical power", "kW/s"
     "max_t_cond_out_c", "Maximum condenser outlet temperature", "Degree Celsius"
     "max_cop", "Maximum COP", "N/A"
+    "min_on_time_s", "Minimum running time of the compressor. Once started, the heat pump cannot stop before it has run for this duration: until then it runs at least at ``min_p_comp_kw``. Requires a positive ``min_p_comp_kw``. See :ref:`heat_pump_min_on_off_time`.", "s"
+    "min_off_time_s", "Minimum stop time of the compressor. Once stopped, the heat pump cannot restart before it has been stopped for this duration: until then it exchanges no heat, whatever the demand. See :ref:`heat_pump_min_on_off_time`.", "s"
     "cond_fluid", "Fluid at the condenser. If None, the prosumer’s fluid will be used", "N/A"
     "evap_fluid", "Fluid at the evaporator. If None, the prosumer’s fluid will be used", "N/A"
     "mode", "COP calculation mode. Options: 'carnot' (default) or 'lorenz'", "str", "'carnot' or 'lorenz'", "No"
@@ -272,3 +274,16 @@ The heat pump model includes several edge case handling mechanisms:
 5. **Mass Flow Constraints**: The model handles cases where the evaporator mass flow differs from the required mass flow by implementing bypass logic (to handle any extra mass flow at the evaporator) or recalculating the heat demand (if the available mass flow at the evaporator is not enough for the heat pump to satisfy the demand).
 
 6. **Shutdown Conditions**: The model properly handles shutdown conditions when there is no demand on the condenser or when operational limits are exceeded.
+
+.. _heat_pump_min_on_off_time:
+
+Minimum Running and Stop Times
+------------------------------
+
+``min_on_time_s`` and ``min_off_time_s`` work as for the gas boiler (see :ref:`gas_boiler_min_on_off_time`),
+the heat pump running when its compressor consumes power (:math:`P_\text{comp} > 0`).
+
+- **Minimum running time**: when the demand drops to zero, the compressor is held at ``min_p_comp_kw`` with the
+  condenser temperature lift of the previous time step, the surplus heat being dispatched according to
+  ``overflow_strategy``. Without any lift between the evaporator inlet and the condenser outlet, it stops anyway.
+- **Minimum stop time**: the heat pump exchanges no heat and consumes no electricity, whatever the demand.
