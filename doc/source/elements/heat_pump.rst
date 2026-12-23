@@ -55,6 +55,7 @@ Input Static Data
     "evap_fluid", "Fluid at the evaporator. If None, the prosumer’s fluid will be used", "N/A"
     "mode", "COP calculation mode. Options: 'carnot' (default) or 'lorenz'", "str", "'carnot' or 'lorenz'", "No"
     "overflow_strategy", "How to dispatch surplus mass flow to responders when the heat pump is clamped to ``min_p_comp_kw`` but the demand requires a smaller condenser mass flow. ``'dump_proportional'`` (default) splits the surplus across responders in proportion to their requests, closing the energy balance; ``'dump_on_last'`` pushes the surplus onto the last responder at ``t_cond_out_c``; ``'cap'`` drops the surplus and leaves a mismatch between ``q_cond_kw`` and the heat delivered to the responder (an ``EnergyLeakWarning`` is emitted). See :ref:`overflow_strategy`.", "str"
+    "evap_boost_k", "Series boost of the evaporator source (default NaN = off). With ``t_evap_in_c`` and ``mdot_evap_source_kg_per_s`` mapped, the unit on the evaporator's fluid input heats the source stream by this much before the evaporator. See :ref:`heat_pump_evaporator_feeds`.", "K"
     "in_service", "True for in_service or False for out of service", "boolean"
 
 
@@ -65,6 +66,8 @@ Input Time Series
     :header: "Parameter", "Description", "Unit"
 
     "t_evap_in_c", "Temperature of the heat source at the inlet of the evaporator.", "Degree Celsius"
+    "max_p_comp_kw_setpoint", "Optional cap of the compressor power for the time step; negative or unmapped = no cap.", "kW"
+    "mdot_evap_source_kg_per_s", "Optional flow of the source stream whose temperature is ``t_evap_in_c``, used by the series boost (``evap_boost_k``); ignored when unmapped.", "kg/s"
 
 
 Output Time Series
@@ -274,6 +277,29 @@ The heat pump model includes several edge case handling mechanisms:
 5. **Mass Flow Constraints**: The model handles cases where the evaporator mass flow differs from the required mass flow by implementing bypass logic (to handle any extra mass flow at the evaporator) or recalculating the heat demand (if the available mass flow at the evaporator is not enough for the heat pump to satisfy the demand).
 
 6. **Shutdown Conditions**: The model properly handles shutdown conditions when there is no demand on the condenser or when operational limits are exceeded.
+
+.. _heat_pump_evaporator_feeds:
+
+Evaporator Feeds: Source, Unit, Cascade and Series Boost
+--------------------------------------------------------
+
+The evaporator can be fed in three ways:
+
+- **A source only** (``t_evap_in_c`` mapped, or a source fluid on the evaporator's FluidMix input): the source
+  stream gives up heat to the evaporator.
+- **A unit only** (a boiler, a storage, another heat pump's condenser, ... mapped with a FluidMix mapping on the
+  evaporator): a closed loop. The heat pump asks the unit for ``t_feed_demand - delta_t_hot_default_c`` at the first
+  pass of a time step, then for the state of its evaporator, and gives back the water cooled by ``delta_t_evap_c``.
+  ``delta_t_hot_default_c`` must leave a lift: on a 85 degC demand, 5 K asks for 80 degC and the heat pump stays off,
+  45 K asks for 40 degC. Two heat pumps chained this way make a **cascade**: the first one's condenser target is
+  the second one's evaporator target.
+- **A source and a unit in series** (``evap_boost_k`` set, ``t_evap_in_c`` and ``mdot_evap_source_kg_per_s``
+  mapped, a unit on the evaporator's FluidMix input): the source stream flows through the unit, then through the
+  evaporator. At every time step the heat pump asks the unit to heat the source stream from ``t_evap_in_c`` to
+  ``t_evap_in_c + evap_boost_k`` (no flow when the condenser has no demand); the unit's return is the source
+  stream at ``t_evap_in_c``. The evaporator runs on what the unit delivered, mixed with the unheated rest of the
+  source stream when the unit delivered less (an idle unit, a boiler at its limit), and the whole stream leaves at
+  the evaporator outlet. The warning about a fluid shadowing ``t_evap_in_c`` is not emitted in this mode.
 
 .. _heat_pump_min_on_off_time:
 

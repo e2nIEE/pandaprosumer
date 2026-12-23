@@ -47,12 +47,17 @@ class HeatPumpControllerData:
 
     Optional input **max_p_comp_kw_setpoint** caps the compressor power for the time step (kW); a
     negative or unmapped value leaves the element's ``max_p_comp_kw`` alone.
+
+    Optional input **mdot_evap_source_kg_per_s** is the flow of the evaporator's source stream (kg/s), whose
+    temperature is ``t_evap_in_c``. With the element's ``evap_boost_k`` set, both mapped and a unit on the
+    evaporator's fluid input, the heat pump runs in series boost mode: the unit heats the source stream by
+    ``evap_boost_k`` before the evaporator. Unmapped (NaN), it is ignored.
     """
     element_index: List[int]
     element_name: str = 'heat_pump'
     period_index: int = None
     input_columns: List[str] = field(
-        default_factory=lambda: ["t_evap_in_c", "max_p_comp_kw_setpoint"])
+        default_factory=lambda: ["t_evap_in_c", "max_p_comp_kw_setpoint", "mdot_evap_source_kg_per_s"])
     result_columns: List[str] = field(
         default_factory=lambda: ['q_cond_kw', 'p_comp_kw', 'q_evap_kw', 'cop',
                                  'mdot_cond_kg_per_s', 't_cond_in_c', 't_cond_out_c',

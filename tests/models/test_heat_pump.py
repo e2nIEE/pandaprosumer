@@ -1,7 +1,13 @@
 import warnings
 import pytest
 import numpy as np
+import pandas as pd
+from pandapipes import call_lib
 from pandaprosumer import create_empty_prosumer_container, create_period, create_heat_pump, create_controlled_heat_pump
+from pandaprosumer import create_controlled_const_profile, create_controlled_gas_boiler, create_controlled_heat_demand
+from pandaprosumer.controller.mapped import EnergyLeakWarning
+from pandaprosumer.mapping import GenericMapping
+from pandaprosumer.run_time_series import DFData, run_timeseries
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
 from pandaprosumer.library.fluid_mixing import enthalpy_change_j_per_kg
 from pandaprosumer.controller.models.heat_pump import ShadowedInputWarning
@@ -44,9 +50,9 @@ class TestHeatPump:
         expected_columns = ["name", "delta_t_evap_c", "carnot_efficiency", "pinch_c", "delta_t_hot_default_c",
                             "max_p_comp_kw", "min_p_comp_kw", "max_ramp_up_kw_per_s", "max_ramp_down_kw_per_s",
                             "max_t_cond_out_c", "max_cop", "min_on_time_s", "min_off_time_s", "cond_fluid", "evap_fluid", "mode",
-                            "in_service", "overflow_strategy"]
+                            "in_service", "overflow_strategy", "evap_boost_k"]
         expected_values = [None, 15., .5, np.nan, 5, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan,
-                           'water', 'water', 'lorenz', True, 'dump_proportional']
+                           'water', 'water', 'lorenz', True, 'dump_proportional', np.nan]
 
         assert sorted(prosumer.heat_pump.columns) == sorted(expected_columns)
 
@@ -71,7 +77,8 @@ class TestHeatPump:
                   'max_cop': 5,
                   'min_on_time_s': 6 * 3600,
                   'min_off_time_s': 3 * 3600,
-                  'evap_fluid': 'air'}
+                  'evap_fluid': 'air',
+                  'evap_boost_k': 10.}
 
         hp_idx = create_heat_pump(prosumer, name='foo', in_service=False, custom='test', index=4, **params)
         assert hasattr(prosumer, "heat_pump")
@@ -82,9 +89,9 @@ class TestHeatPump:
         expected_columns = ["name", "delta_t_evap_c", "carnot_efficiency", "pinch_c", "delta_t_hot_default_c",
                             "max_p_comp_kw", "min_p_comp_kw", "max_ramp_up_kw_per_s", "max_ramp_down_kw_per_s",
                             "max_t_cond_out_c", "max_cop", "min_on_time_s", "min_off_time_s", "cond_fluid", "evap_fluid", "mode",
-                            "in_service", "overflow_strategy", "custom"]
+                            "in_service", "overflow_strategy", "evap_boost_k", "custom"]
         expected_values = ['foo', 15., .5, 5., 10., 300, 10, .02, .03, 80, 5, 6 * 3600, 3 * 3600, 'water', 'air', 'lorenz',
-                           False, 'dump_proportional', 'test']
+                           False, 'dump_proportional', 10., 'test']
         assert sorted(prosumer.heat_pump.columns) == sorted(expected_columns)
         assert prosumer.heat_pump.iloc[0].values == pytest.approx(expected_values)
 
@@ -108,7 +115,7 @@ class TestHeatPump:
         hp_controller_idx = create_controlled_heat_pump(prosumer, order=0, period=_default_period(prosumer), **_default_argument())
         hp_controller = prosumer.controller.iloc[hp_controller_idx].object
 
-        input_columns_expected = ["t_evap_in_c", "max_p_comp_kw_setpoint"]
+        input_columns_expected = ["t_evap_in_c", "max_p_comp_kw_setpoint", "mdot_evap_source_kg_per_s"]
         assert hp_controller.input_columns == input_columns_expected
 
     def test_controller_mode_lorenz(self):
@@ -1142,3 +1149,214 @@ def test_short_air_evaporator_books_heat_with_the_air_heat_capacity():
     assert res["mdot_evap_kg_per_s"] == pytest.approx(full_res["mdot_evap_kg_per_s"] / 2)
     assert res["q_evap_kw"] == pytest.approx(_source_heat_kw(hp, res), rel=1e-9)
     assert res["q_evap_kw"] == pytest.approx(full_res["q_evap_kw"] / 2, rel=1e-2)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Evaporator fed by a unit: series boost (source stream + unit), unit as source, cascades
+# ---------------------------------------------------------------------------------------------------------------
+
+# A 200 kW heat pump serving an 85/45 degC demand
+_HP_85_45 = {'delta_t_evap_c': 5., 'carnot_efficiency': .5, 'pinch_c': 5., 'max_p_comp_kw': 200., 'min_p_comp_kw': 0.,
+             'max_cop': 6., 'max_t_cond_out_c': 110., 'mode': 'lorenz'}
+_T_FEED_C, _T_RETURN_C = 85., 45.
+
+
+def _run_plant(demand_kw, hp_params, source=None, boiler=None, upstream_hp=None, steps=2):
+    """
+    One heat pump (``hp``) on a 85/45 degC heat demand, run with run_timeseries for ``steps`` hours.
+
+    :param source: ``{'t_c': ..., 'mdot_kg_per_s': ...}`` mapped as the generic inputs ``t_evap_in_c`` (and
+        ``mdot_evap_source_kg_per_s`` when a flow is given), or None
+    :param boiler: gas boiler parameters, the boiler feeding the heat pump's evaporator (FluidMix), or None
+    :param upstream_hp: ``(params, t_source_c)`` of a first heat pump whose condenser feeds the evaporator
+        (a cascade), its own source a generic ``t_evap_in_c``, or None
+    :return: dict of result DataFrames by element ('hp', 'gb', 'hp1', 'hd')
+    """
+    prosumer = create_empty_prosumer_container()
+    resol = 3600
+    start = '2020-01-01 00:00:00'
+    end = pd.Timestamp(start) + steps * pd.Timedelta(seconds=resol) - pd.Timedelta(seconds=1)
+    period = create_period(prosumer, resol, start, end, 'utc', 'default')
+    columns = {'q_demand_kw': [demand_kw] * steps}
+    if source is not None:
+        columns['t_source_c'] = [source['t_c']] * steps
+        if source.get('mdot_kg_per_s') is not None:
+            columns['mdot_source_kg_per_s'] = [source['mdot_kg_per_s']] * steps
+    if upstream_hp is not None:
+        columns['t_source_1_c'] = [upstream_hp[1]] * steps
+    data = pd.DataFrame(columns, index=pd.date_range(start, end, freq=f'{resol}s', tz='utc'))
+    cp_idx = create_controlled_const_profile(prosumer, list(data.columns), list(data.columns), DFData(data),
+                                             period, 0, 0)
+
+    controllers = {}
+    order = 0
+    if boiler is not None:
+        controllers['gb'] = create_controlled_gas_boiler(prosumer, period=period, level=1, order=order, name='gb',
+                                                         **boiler)
+        order += 1
+    if upstream_hp is not None:
+        controllers['hp1'] = create_controlled_heat_pump(prosumer, period=period, level=1, order=order, name='hp1',
+                                                         **upstream_hp[0])
+        order += 1
+    controllers['hp'] = create_controlled_heat_pump(prosumer, period=period, level=1, order=order, name='hp',
+                                                    **hp_params)
+    controllers['hd'] = create_controlled_heat_demand(prosumer, period=period, level=1, order=order + 1, name='hd',
+                                                      t_feed_demand_c=_T_FEED_C, t_return_demand_c=_T_RETURN_C)
+
+    GenericMapping(prosumer, cp_idx, 'q_demand_kw', controllers['hd'], 'q_demand_kw')
+    if source is not None:
+        GenericMapping(prosumer, cp_idx, 't_source_c', controllers['hp'], 't_evap_in_c')
+        if source.get('mdot_kg_per_s') is not None:
+            GenericMapping(prosumer, cp_idx, 'mdot_source_kg_per_s', controllers['hp'], 'mdot_evap_source_kg_per_s')
+    if upstream_hp is not None:
+        GenericMapping(prosumer, cp_idx, 't_source_1_c', controllers['hp1'], 't_evap_in_c')
+        FluidMixMapping(prosumer, controllers['hp1'], controllers['hp'], order=0)
+    if boiler is not None:
+        FluidMixMapping(prosumer, controllers['gb'], controllers['hp'], order=0)
+    FluidMixMapping(prosumer, controllers['hp'], controllers['hd'], order=0)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", EnergyLeakWarning)
+        warnings.simplefilter("error", ShadowedInputWarning)
+        run_timeseries(prosumer, period, True)
+
+    results = {}
+    for name, ctrl_idx in controllers.items():
+        ctrl = prosumer.controller.loc[ctrl_idx, 'object']
+        results[name] = pd.DataFrame(ctrl.res[0], columns=ctrl.result_columns, index=ctrl.time_index)
+    return results
+
+
+def _water_heat_kw(mdot_kg_per_s, t_from_c, t_to_c):
+    return mdot_kg_per_s * enthalpy_change_j_per_kg(call_lib('water'), t_from_c, t_to_c) / 1e3
+
+
+_SOURCE = {'t_c': 30., 'mdot_kg_per_s': 12.}
+_BOILER = {'max_q_kw': 1000., 'efficiency_percent': 92.}
+
+
+class TestHeatPumpEvaporatorSeriesBoost:
+    """
+    ``evap_boost_k`` with a mapped source stream (``t_evap_in_c`` + ``mdot_evap_source_kg_per_s``) and a unit on
+    the evaporator's fluid input: the source stream flows through the unit, which raises it by the boost, then
+    through the evaporator.
+    """
+
+    def test_evap_boost_k_defaults_to_off(self):
+        prosumer = create_empty_prosumer_container()
+        create_period(prosumer, 1)
+        create_heat_pump(prosumer)
+        assert np.isnan(prosumer.heat_pump.iloc[0]['evap_boost_k'])
+
+    def test_controller_declares_the_source_flow_input(self):
+        prosumer = create_empty_prosumer_container()
+        idx = create_controlled_heat_pump(prosumer, order=0, period=_default_period(prosumer))
+        assert 'mdot_evap_source_kg_per_s' in prosumer.controller.iloc[idx].object.input_columns
+
+    def test_source_only_heat_pump_is_unchanged_by_the_boost_parameter(self):
+        """No unit on the evaporator: the boost has nothing to heat, the source stream feeds the evaporator."""
+        plain = _run_plant(300., _HP_85_45, source={'t_c': 30.})
+        boosted = _run_plant(300., {**_HP_85_45, 'evap_boost_k': 10.}, source={'t_c': 30.})
+        pd.testing.assert_frame_equal(plain['hp'], boosted['hp'])
+        assert plain['hp']['t_evap_in_c'].tolist() == [30., 30.]
+        assert plain['hd']['q_uncovered_kw'].abs().max() < 1e-6
+
+    def test_the_unit_heats_the_source_stream_by_the_boost(self):
+        res = _run_plant(300., {**_HP_85_45, 'evap_boost_k': 10.}, source=_SOURCE, boiler=_BOILER)
+        hp, gb, hd = res['hp'], res['gb'], res['hd']
+        # The boiler heats exactly the source stream, from the source temperature by the boost
+        assert gb['t_in_c'].tolist() == pytest.approx([30., 30.])
+        assert gb['t_out_c'].tolist() == pytest.approx([40., 40.])
+        assert gb['mdot_kg_per_s'].tolist() == pytest.approx([12., 12.])
+        assert gb['q_kw'].tolist() == pytest.approx([_water_heat_kw(12., 30., 40.)] * 2, rel=1e-3)
+        # The evaporator gets the boosted stream (all of it, the part it does not draw is bypassed)
+        assert hp['t_evap_in_c'].tolist() == pytest.approx([40., 40.])
+        assert hp['mdot_evap_kg_per_s'].tolist() == pytest.approx([12., 12.])
+        assert (hp['t_evap_out_c'] < hp['t_evap_in_c']).all()
+        assert hp['q_evap_kw'].tolist() == pytest.approx(
+            [_water_heat_kw(12., t_out, 40.) for t_out in hp['t_evap_out_c']], rel=1e-6)
+        assert hd['q_uncovered_kw'].abs().max() < 1e-6
+
+    def test_the_boost_raises_the_cop(self):
+        params = {**_HP_85_45, 'max_cop': np.nan}
+        plain = _run_plant(300., params, source=_SOURCE)
+        boosted = _run_plant(300., {**params, 'evap_boost_k': 10.}, source=_SOURCE, boiler=_BOILER)
+        assert (boosted['hp']['cop'] > plain['hp']['cop'] + 0.5).all()
+        assert (boosted['hp']['p_comp_kw'] < plain['hp']['p_comp_kw']).all()
+
+    def test_the_unit_is_asked_at_every_step(self):
+        """The request does not come from the previous step's evaporator state: every step heats the stream."""
+        res = _run_plant(300., {**_HP_85_45, 'evap_boost_k': 10.}, source=_SOURCE, boiler=_BOILER, steps=4)
+        assert res['gb']['q_kw'].tolist() == pytest.approx([_water_heat_kw(12., 30., 40.)] * 4, rel=1e-3)
+
+    def test_an_undersized_unit_leaves_the_rest_of_the_stream_unheated(self):
+        res = _run_plant(300., {**_HP_85_45, 'evap_boost_k': 10.}, source=_SOURCE,
+                         boiler={**_BOILER, 'max_q_kw': 100.})
+        hp, gb, hd = res['hp'], res['gb'], res['hd']
+        assert gb['q_kw'].tolist() == pytest.approx([100., 100.], rel=1e-3)
+        assert (gb['mdot_kg_per_s'] < 12.).all()
+        # The evaporator gets the whole source stream: the heated part mixed with the unheated rest
+        assert hp['mdot_evap_kg_per_s'].tolist() == pytest.approx([12., 12.])
+        t_mix_c = 30. + 10. * gb['mdot_kg_per_s'] / 12.
+        assert hp['t_evap_in_c'].tolist() == pytest.approx(t_mix_c.tolist(), abs=1e-3)
+        assert ((hp['t_evap_in_c'] > 30.) & (hp['t_evap_in_c'] < 40.)).all()
+        assert hd['q_uncovered_kw'].abs().max() < 1e-6
+
+    def test_an_idle_unit_leaves_the_whole_stream_unheated(self):
+        res = _run_plant(300., {**_HP_85_45, 'evap_boost_k': 10.}, source=_SOURCE,
+                         boiler={**_BOILER, 'in_service': False})
+        hp, hd = res['hp'], res['hd']
+        assert hp['t_evap_in_c'].tolist() == pytest.approx([30., 30.])
+        assert hp['mdot_evap_kg_per_s'].tolist() == pytest.approx([12., 12.])
+        assert (hp['q_cond_kw'] > 0).all()
+        assert hd['q_uncovered_kw'].abs().max() < 1e-6
+
+    def test_no_condenser_demand_asks_the_unit_for_nothing(self):
+        res = _run_plant(0., {**_HP_85_45, 'evap_boost_k': 10.}, source=_SOURCE, boiler=_BOILER)
+        assert res['gb']['q_kw'].tolist() == pytest.approx([0., 0.])
+        assert res['hp']['q_cond_kw'].tolist() == pytest.approx([0., 0.])
+
+    def test_without_the_source_flow_the_boost_is_off(self):
+        """``t_evap_in_c`` mapped but no source flow: the unit is the evaporator's source, as without the boost."""
+        boosted = _run_plant(300., {**_HP_85_45, 'evap_boost_k': 10., 'delta_t_hot_default_c': 45.},
+                             boiler=_BOILER)
+        plain = _run_plant(300., {**_HP_85_45, 'delta_t_hot_default_c': 45.}, boiler=_BOILER)
+        pd.testing.assert_frame_equal(plain['hp'], boosted['hp'])
+
+
+class TestHeatPumpUnitAsSource:
+    """A unit alone on the evaporator: a closed loop it reheats to ``t_feed_demand - delta_t_hot_default_c``."""
+
+    def test_a_boiler_feeds_the_evaporator_at_the_asked_temperature(self):
+        res = _run_plant(300., {**_HP_85_45, 'delta_t_hot_default_c': 45.}, boiler=_BOILER)
+        hp, gb, hd = res['hp'], res['gb'], res['hd']
+        assert gb['t_out_c'].tolist() == pytest.approx([40., 40.])
+        assert hp['t_evap_in_c'].tolist() == pytest.approx([40., 40.])
+        # The evaporator gives the boiler its water back cooled by delta_t_evap_c
+        assert gb['t_in_c'].tolist() == pytest.approx([35., 35.])
+        assert (hp['q_cond_kw'] > 0).all()
+        assert ((hp['cop'] > 4.) & (hp['cop'] <= 6. + 1e-9)).all()
+        assert gb['q_kw'].tolist() == pytest.approx(hp['q_evap_kw'].tolist(), rel=1e-3)
+        assert hd['q_uncovered_kw'].abs().max() < 1e-6
+
+    def test_the_default_delta_asks_for_water_too_hot_to_lift(self):
+        """delta_t_hot_default_c = 5 asks the boiler for 80 degC: no lift is left, the heat pump stays off."""
+        res = _run_plant(300., _HP_85_45, boiler=_BOILER)
+        assert res['hp']['q_cond_kw'].tolist() == pytest.approx([0., 0.])
+
+
+class TestHeatPumpCascade:
+    """Wastewater 30 degC -> heat pump 1 -> 45 degC -> heat pump 2's evaporator -> 85 degC."""
+
+    def test_two_heat_pumps_in_cascade_cover_the_demand(self):
+        res = _run_plant(300., {**_HP_85_45, 'delta_t_hot_default_c': 40.},
+                         upstream_hp=({**_HP_85_45, 'max_p_comp_kw': 200.}, 30.))
+        hp1, hp2, hd = res['hp1'], res['hp'], res['hd']
+        assert hp1['t_cond_out_c'].tolist() == pytest.approx([45., 45.])
+        assert hp2['t_evap_in_c'].tolist() == pytest.approx([45., 45.])
+        assert hp1['t_evap_in_c'].tolist() == pytest.approx([30., 30.])
+        assert (hp1['q_cond_kw'] > 0).all() and (hp2['q_cond_kw'] > 0).all()
+        # The first stage's condenser heat is the second stage's evaporator heat
+        assert hp1['q_cond_kw'].tolist() == pytest.approx(hp2['q_evap_kw'].tolist(), rel=1e-3)
+        assert hp2['q_cond_kw'].tolist() == pytest.approx([300., 300.], rel=1e-6)
+        assert hd['q_uncovered_kw'].abs().max() < 1e-6
