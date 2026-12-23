@@ -601,6 +601,7 @@ class HeatPumpController(BasicProsumerController):
 
         # Forced ON at near-zero duty, COP < 1 makes q_evap slightly negative: floor it at 0, so no
         # heat is drawn from the source (no flow on a free source, a fixed supplied flow is bypassed).
+        # q_cond and p_comp are kept: q_cond < p_comp, the difference is lost by the compressor (no heat created)
         if q_evap_kw < 0.0:
             assert q_evap_kw > -5.0, (
                 f"Heat Pump {self.name} q_evap_kw grossly negative ({q_evap_kw}) "
