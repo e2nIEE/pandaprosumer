@@ -180,8 +180,8 @@ class MappedController(Controller):
                 self.element_index = self.obj.element_index
                 self.element_instance = container[self.element_name].loc[self.element_index, :]
 
-        # ToDo: create the input_mass_flow_with_temp and result_mass_flow_with_temp attribute only when necessary
-        #    using inheritance for models who can only have input or output fluid
+        # Every controller carries the fluid input and outputs: a model without fluid input or output leaves them
+        # unused
         self.input_mass_flow_with_temp = {FluidMixMapping.TEMPERATURE_KEY: np.nan,
                                           FluidMixMapping.MASS_FLOW_KEY: np.nan}
         self.result_mass_flow_with_temp = []
@@ -441,8 +441,9 @@ class MappedController(Controller):
     def _are_initiators_converged(self, prosumer):
         """
         Check if all the controllers for which this controller is the responder are converged.
-        Return True if the controller has no initiator
-        # ToDo: check if same level
+        Return True if the controller has no initiator.
+        An initiator runs on the same level as this controller or on an earlier one, which has converged already
+        this time step: checking all of them only holds this controller back for the initiators of its own level.
 
         :param prosumer: The prosumer object
         :return: True if all the controllers are converged, False otherwise
