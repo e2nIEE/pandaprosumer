@@ -8,6 +8,7 @@ import logging
 from pandaprosumer.controller.base import BasicProsumerController
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
 from pandaprosumer.constants import CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C
+from pandaprosumer.library.fluid_mixing import heated_temperature_c, mean_heat_capacity_kj_per_kgk
 
 logger = logging.getLogger(__name__)
 
@@ -111,10 +112,11 @@ class HeatDemandController(BasicProsumerController):
         mdot_demand_kg_per_s = mdot_ts
         effective_q_demand_kw = q_ts
 
-        # Derive any temperature still missing from {t_return, q, mdot} or {t_feed, q, mdot}.
+        # Derive any temperature still missing from {t_return, q, mdot} or {t_feed, q, mdot}, with the heat capacity
+        # at the mean of the feed and the return, as control_step books the heat received
+        cp_kj_per_kgk = mean_heat_capacity_kj_per_kgk(prosumer.fluid)
         if np.isnan(t_feed_demand_c) and not (np.isnan(t_return_demand_c) or np.isnan(q_ts) or np.isnan(mdot_ts)):
-            cp = float(prosumer.fluid.get_heat_capacity(CELSIUS_TO_K + t_return_demand_c)) / 1000
-            t_feed_demand_c = t_return_demand_c + q_ts / (mdot_ts * cp)
+            t_feed_demand_c = heated_temperature_c(cp_kj_per_kgk, t_return_demand_c, q_ts, mdot_ts)
 
         if np.isnan(t_return_demand_c) and not (np.isnan(q_ts) or np.isnan(mdot_ts)):
             if abs(mdot_ts) < 1e-12:
@@ -127,8 +129,7 @@ class HeatDemandController(BasicProsumerController):
                 t_return_demand_c = t_feed_demand_c
                 effective_q_demand_kw = 0.0
             else:
-                cp = float(prosumer.fluid.get_heat_capacity(CELSIUS_TO_K + t_feed_demand_c)) / 1000
-                t_return_demand_c = t_feed_demand_c - q_ts / (mdot_ts * cp)
+                t_return_demand_c = heated_temperature_c(cp_kj_per_kgk, t_feed_demand_c, -q_ts, mdot_ts)
         elif not np.isnan(mdot_ts) and abs(mdot_ts) < 1e-12:
             if not np.isnan(q_ts) and abs(q_ts) > 1e-12:
                 logger.warning(

@@ -147,15 +147,15 @@ class TestHeatDemand:
         # Provide the exact amount of energy required
         # For the default value of t_return_demand_c (30°C),
         # For a heat demand of 104.58385 kW at 80°C and 0.5 kg/s
-        # Q = m * cp * dT = 0.5 * 4.186 * (80-30) = 104.6 kW
-        # FixMe: Not exactly the good value, because of the cp value dependant on the temperature
+        # Q = m * cp(55 °C) * dT = 0.5 * 4.18335 * (80-30) = 104.58385 kW: the return derived from Q, m and the feed is
+        # 30 °C, and the heat received is booked with the same heat capacity (at the mean of feed and return)
         hd_controller.inputs = np.array([[104.58385, .5, 80, np.nan, np.nan]])
         hd_controller.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY] = 80
         hd_controller.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY] = .5
         hd_controller.time_step(prosumer, "2020-01-01 00:00:00")
         hd_controller.control_step(prosumer)
-        expected = [104.243, .34, .5, 80., 30.1628]  # no uncovered demand
-        assert hd_controller.step_results == pytest.approx(np.array([expected]), 0.01, 1)
+        expected = [104.58385, 0., .5, 80., 30.]  # no uncovered demand
+        assert hd_controller.step_results == pytest.approx(np.array([expected]), rel=1e-6, abs=1e-9)
 
         # Required more energy than supplied
         hd_controller.inputs = np.array([[200, np.nan, 80, np.nan, np.nan]])  # Requiring 200 kW
@@ -200,8 +200,8 @@ class TestHeatDemand:
         q_demand_kw = 104.58385
         mdot_demand_kg_per_s = .5
         t_feed_demand_c = 80
-        cp_kj_per_kgk = prosumer.fluid.get_heat_capacity(273.15 + t_feed_demand_c) / 1000
-        t_return_demand_c = t_feed_demand_c - q_demand_kw / (mdot_demand_kg_per_s * cp_kj_per_kgk)
+        # 104.58385 kW = 0.5 kg/s * cp(55 °C) * (80 - 30) K, with the heat capacity at the mean of feed and return
+        t_return_demand_c = 30
 
         hd_controller.inputs = np.array([[q_demand_kw, mdot_demand_kg_per_s, t_feed_demand_c, np.nan]])
 
@@ -247,8 +247,8 @@ class TestHeatDemand:
         hd_controller.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY] = np.nan
         hd_controller.time_step(prosumer, "2020-01-01 00:00:00")
         hd_controller.control_step(prosumer)
-        expected = [104.58385, 0., .50163058, 80., 30.16287]  # no uncovered demand
-        assert hd_controller.step_results == pytest.approx(np.array([expected]), 0.01, 1)
+        expected = [104.58385, 0., .5, 80., 30.]  # no uncovered demand
+        assert hd_controller.step_results == pytest.approx(np.array([expected]), rel=1e-6, abs=1e-9)
 
 
 

@@ -234,6 +234,28 @@ class TestMapping:
         assert responder_controller2.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY] == mapped_values2[0]
         assert responder_controller2.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY] == mapped_values2[1]
 
+    def test_responder_asking_no_flow_does_not_raise_the_feed(self):
+        """
+        A responder that asks for no flow (an idle heat pump reports its condenser temperatures) does not set the
+        feed temperature of the producer: the other responder gets the feed it asks for, at its own mass flow
+        """
+        prosumer = create_empty_prosumer_container(check_order=False)
+        define_and_get_period_and_data_source(prosumer)
+
+        producer_index = _init_dummy_controller(prosumer, [], [])
+        idle_index = _init_dummy_controller(prosumer, [], [])
+        demand_index = _init_dummy_controller(prosumer, [], [])
+        producer = prosumer.controller.loc[producer_index, 'object']
+        prosumer.controller.loc[idle_index, 'object'].t_m_to_receive = lambda container: (90., 40., 0.)
+        prosumer.controller.loc[demand_index, 'object'].t_m_to_receive = lambda container: (60., 30., 1.)
+
+        FluidMixMapping(container=prosumer, initiator_id=producer_index, responder_id=idle_index, order=0)
+        FluidMixMapping(container=prosumer, initiator_id=producer_index, responder_id=demand_index, order=1)
+
+        t_feed_c, t_return_c, mdot_tab_kg_per_s = producer.t_m_to_deliver(prosumer)
+        assert (t_feed_c, t_return_c) == pytest.approx((60., 30.))
+        assert mdot_tab_kg_per_s == pytest.approx([0., 1.])
+
     def test_mapping_loop(self):
         """
         Create a failing case where a loop is created in the mapping

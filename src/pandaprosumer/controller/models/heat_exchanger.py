@@ -11,6 +11,7 @@ from pandaprosumer.controller.return_temperature import ReturnTemperatureSolver
 from pandaprosumer.constants import (CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C, MAX_RERUN, HeatExchangerControl,
                                      WATER_FREEZING_POINT_C)
 from pandaprosumer.mapping import FluidMixMapping
+from pandaprosumer.library.fluid_mixing import mix_temperature_c
 from pandaprosumer.library.heat_exchanger_utils import compute_temp
 
 logger = logging.getLogger(__name__)
@@ -479,10 +480,10 @@ class HeatExchangerController(BasicProsumerController):
                     elif mdot_1_kg_per_s < self._mdot_1_provided_kg_per_s:
                         # If the primary mass flow is lower than the one required by the Heat Exchanger,
                         # model a bypass on the primary side where the extra mass flow doesn't exchange heat.
-                        # Recalculate the primary output temperature
+                        # Mix the bypass by enthalpy from the inlet, so the heat booked is the heat exchanged
                         mdot_bypass_kg_per_s = self._mdot_1_provided_kg_per_s - mdot_1_kg_per_s
-                        t_bypass_c = t_1_in_c
-                        t_1_out_c = (t_bypass_c * mdot_bypass_kg_per_s + t_1_out_c * mdot_1_kg_per_s) / self._mdot_1_provided_kg_per_s
+                        t_1_out_c = mix_temperature_c(self.primary_fluid, [mdot_bypass_kg_per_s, mdot_1_kg_per_s],
+                                                      [t_1_in_c, t_1_out_c], t_ref_c=t_1_in_c)
                         mdot_1_kg_per_s = self._mdot_1_provided_kg_per_s
 
                 # The secondary flow (what the primary provided can heat, or the forward calculation's cap) is

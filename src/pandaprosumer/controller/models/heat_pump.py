@@ -14,6 +14,7 @@ from pandaprosumer.controller.base import BasicProsumerController
 from pandaprosumer.controller.return_temperature import ReturnTemperatureSolver
 from pandaprosumer.controller.min_on_off_time import MinOnOffTimeMixin
 from pandaprosumer.controller.power_cap import _capped, _setpoint
+from pandaprosumer.library.fluid_mixing import mix_temperature_c
 
 
 class ShadowedInputWarning(UserWarning):
@@ -56,7 +57,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
             self.evap_fluid = call_lib(evap_fluid)
         else:
             self.evap_fluid = prosumer.fluid
-        # FixMe: Does it works when evap fluid is a gas (e.g. air) ?
+        # Any pandapipes fluid, a gas such as air included (see test_short_air_evaporator_books_heat_with_the_air_heat_capacity)
         self.t_previous_evap_out_c = np.nan
         self.t_previous_evap_in_c = np.nan
         self.mdot_previous_evap_kg_per_s = np.nan
@@ -447,7 +448,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         """
         Main method for Heat Pump physical calculation during one time step
         """
-        cp_evap_kj_per_kgk = self.cond_fluid.get_heat_capacity(CELSIUS_TO_K + (t_evap_in_c + t_evap_out_c) / 2) / 1000
+        cp_evap_kj_per_kgk = self.evap_fluid.get_heat_capacity(CELSIUS_TO_K + (t_evap_in_c + t_evap_out_c) / 2) / 1000
         carnot_efficiency = self._get_element_param(prosumer, 'carnot_efficiency')
         pinch_c = self._get_element_param(prosumer, 'pinch_c')
 
@@ -573,10 +574,10 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
                 elif mdot_evap_kg_per_s < self._mdot_evap_in_kg_per_s:
                     # If the evaporator mass flow is lower than the one required by the Heat Pump,
                     # model a bypass on the evaporator side where the extra mass flow doesn't exchange heat.
-                    # Recalculate the evaporator output temperature
+                    # Mix the bypass by enthalpy from the inlet, so the source books the heat the evaporator takes
                     mdot_bypass_kg_per_s = self._mdot_evap_in_kg_per_s - mdot_evap_kg_per_s
-                    t_bypass_c = t_evap_in_c
-                    t_evap_out_c = (t_bypass_c * mdot_bypass_kg_per_s + t_evap_out_c * mdot_evap_kg_per_s) / self._mdot_evap_in_kg_per_s
+                    t_evap_out_c = mix_temperature_c(self.evap_fluid, [mdot_bypass_kg_per_s, mdot_evap_kg_per_s],
+                                                     [t_evap_in_c, t_evap_out_c], t_ref_c=t_evap_in_c)
                     mdot_evap_kg_per_s = self._mdot_evap_in_kg_per_s
 
             overflow_strategy = self._get_element_param(prosumer, 'overflow_strategy')

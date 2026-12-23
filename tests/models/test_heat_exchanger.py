@@ -2,6 +2,7 @@ import pytest
 import numpy as np
 from pandaprosumer import create_empty_prosumer_container, create_period, create_heat_exchanger, create_controlled_heat_exchanger
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
+from pandaprosumer.library.fluid_mixing import enthalpy_change_j_per_kg
 
 
 def _default_argument():
@@ -414,3 +415,29 @@ class TestHeatExchanger:
         assert hx_controller.result_mass_flow_with_temp == [
             {FluidMixMapping.TEMPERATURE_KEY: pytest.approx(70., .001),
              FluidMixMapping.MASS_FLOW_KEY: pytest.approx(mdot_2_kg_per_s, .001)}]
+
+
+# Capped at 500 kW: the drawn primary leaves close to the secondary inlet, far from the bypassed inlet
+BYPASS_HX_PARAMS = {"t_1_in_nom_c": 80., "t_1_out_nom_c": 45., "t_2_in_nom_c": 39., "t_2_out_nom_c": 45.,
+                    "mdot_2_nom_kg_per_s": 30., "max_q_kw": 500.}
+
+
+@pytest.mark.parametrize("mdot_1_provided_kg_per_s", [10., 50., 500., 1e3])
+def test_primary_books_the_heat_the_secondary_receives_with_a_bypass(mdot_1_provided_kg_per_s):
+    """Fed more primary flow than it draws, the exchanger books on its primary the 500 kW its secondary receives."""
+    prosumer = create_empty_prosumer_container()
+    idx = create_controlled_heat_exchanger(prosumer, order=0, period=_default_period(prosumer), **BYPASS_HX_PARAMS)
+    hx = prosumer.controller.iloc[idx].object
+    hx.inputs = np.array([[]])
+    hx.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY] = 76.85
+    hx.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY] = mdot_1_provided_kg_per_s
+    hx.t_m_to_deliver = lambda x: (45., 39., [30.])
+    hx.time_step(prosumer, "2020-01-01 00:00:00")
+    hx.control_step(prosumer)
+
+    q_exchanged_kw, mdot_1_kg_per_s, t_1_in_c, t_1_out_c, mdot_2_kg_per_s, t_2_in_c, t_2_out_c = hx.step_results[0]
+    assert mdot_1_kg_per_s == mdot_1_provided_kg_per_s  # the bypass is part of the primary flow
+    assert t_1_out_c < t_1_in_c
+    q_secondary_kw = mdot_2_kg_per_s * enthalpy_change_j_per_kg(hx.secondary_fluid, t_2_in_c, t_2_out_c) / 1e3
+    assert q_secondary_kw == pytest.approx(500., rel=1e-9)
+    assert q_exchanged_kw == pytest.approx(500., rel=1e-9)
