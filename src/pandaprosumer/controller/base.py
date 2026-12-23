@@ -7,9 +7,15 @@ import logging as pplog
 import numpy as np
 
 from .mapped import MappedController
+from ..constants import TEMPERATURE_NOISE_K
 from ..mapping import FluidMixMapping
 
 logger = pplog.getLogger(__name__)
+
+
+def clamp_temperature_noise(t_out_c, t_in_c):
+    """Return ``t_in_c`` when ``t_out_c`` is below it by floating-point noise only (nothing to heat)."""
+    return t_in_c if t_in_c - TEMPERATURE_NOISE_K <= t_out_c < t_in_c else t_out_c
 
 
 class BasicProsumerController(MappedController):

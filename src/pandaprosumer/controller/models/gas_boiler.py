@@ -6,7 +6,7 @@ import numpy as np
 
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
 from pandaprosumer.constants import CELSIUS_TO_K
-from pandaprosumer.controller.base import BasicProsumerController
+from pandaprosumer.controller.base import BasicProsumerController, clamp_temperature_noise
 
 
 def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_kgk, heating_value_kj_per_kg, 
@@ -240,6 +240,8 @@ class GasBoilerController(BasicProsumerController):
         assert not np.isnan(t_out_required_c), f"Gas Boiler {self.name} t_out_required_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
         assert not np.isnan(t_in_required_c), f"Gas Boiler {self.name} t_in_required_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
         assert not np.isnan(mdot_required_kg_per_s).any(), f"Gas Boiler {self.name} mdot_required_kg_per_s is NaN for timestep {self.time} in prosumer {prosumer.name}"
+        # a fully served responder (e.g. an upstream tank covered it) may ask for its return minus rounding noise
+        t_out_required_c = clamp_temperature_noise(t_out_required_c, t_in_required_c)
         assert t_out_required_c >= t_in_required_c, f"Gas Boiler {self.name} t_out_required_c is lower than t_in_required_c for timestep {self.time} in prosumer {prosumer.name}"
 
         rerun = True
