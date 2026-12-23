@@ -266,9 +266,11 @@ def test_full_tank_surplus_is_conserved_and_bypassed():
     assert np.allclose(q_cond[steady_full], q_received[steady_full], atol=1.0)
     assert np.allclose(shs["q_delivered_kw"].values, hd["q_received_kw"].values, atol=1.0)
 
-    # (3) A full tank stops accumulating energy
+    # (3) The surplus does not overheat the tank: its top never exceeds the feed, and once over-serving
+    #     begins it only tops up its last layers (what it cannot take within a step goes to the demand)
+    assert (shs["t_discharge_out_c"].values <= T_FEED_DEMAND_C + 0.1).all()
     first_full = int(np.argmax(steady_full))
-    assert e_stored[-1] <= e_stored[first_full] + 1.0
+    assert e_stored[-1] <= e_stored[first_full] * 1.01
 
     # (4) Over the run the source energy is received by the storage within 1 % (a full-tank transition step
     #     with the heat pump at min_p_comp_kw can carry a small, bounded gap)
