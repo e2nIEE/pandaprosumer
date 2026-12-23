@@ -52,6 +52,10 @@ Input Static Data
     "adiabatic_mode ", "Whether to use the air adiabatic pre-cooling", "boolean"
     "phi_adiabatic_sat_percent ", "Adiabatic Pre-Cooling saturation level", "%"
     "min_delta_t_air_c", "Minimum air temperature difference", "Degree Celsius"
+    "min_fan_speed_pct", "Minimum fan speed (fraction of nominal rpm) while rejecting heat; NaN disables", "%"
+    "min_p_fan_kw", "Minimum electric power per energised fan; NaN disables", "kW"
+    "max_fan_speed_pct", "Maximum fan speed (fraction of nominal rpm); NaN disables", "%"
+    "max_p_fan_kw", "Maximum electric power per energised fan; NaN disables", "kW"
 
 
 Input Time Series
@@ -183,6 +187,28 @@ the air flow rate, which is proportional to the shaft speed:
         P_\text{fan} &= \frac{P_{\text{fan}_n} * \dot{m}_\text{air}^3}{\dot{m}_{\text{air}_n}^3}  \\
     \end{align*}
 
+Fan operating-regime limits
+---------------------------
+
+With the cubic affinity law above, the speed and the power collapse toward zero when far more cooling
+capacity is energised than the duty requires (for example a large ``fans_number`` for a small load), and
+exceed their nominal values when the duty exceeds the design point. A real fan bank can do neither.
+Optional bounds, like ``min_p_kw`` / ``max_p_kw`` (electric boiler) and ``min_p_comp_kw`` /
+``max_p_comp_kw`` (heat pump), limit the energised-fan regime:
+
+* ``min_fan_speed_pct`` — minimum fan speed as a fraction of :math:`n_\text{nom}` (typically 20–30 %),
+  hence a minimum power of :math:`\left(\frac{\text{min\_fan\_speed\_pct}}{100}\right)^3 P_{\text{fan}_n}`
+  per fan.
+* ``min_p_fan_kw`` — minimum electric power per energised fan.
+* ``max_fan_speed_pct`` — maximum fan speed as a fraction of :math:`n_\text{nom}` (typically 100 %),
+  hence a maximum power of :math:`\left(\frac{\text{max\_fan\_speed\_pct}}{100}\right)^3 P_{\text{fan}_n}`
+  per fan.
+* ``max_p_fan_kw`` — maximum electric power per energised fan.
+
+The limits apply only while the bank rejects heat (:math:`\dot{m}_\text{air} > 0`), so an idle step still
+reports a power of 0. When several apply, the binding one wins (the larger floor, the smaller cap). They adjust
+the reported ``n_rpm`` and ``p_fans_kw`` only: the air-side flow and temperatures keep reflecting the heat
+actually transferred, so a cap bounds the fan electricity but does not derate the heat rejected.
 
 .. figure:: adiabatic_cooler.png
     :width: 40em

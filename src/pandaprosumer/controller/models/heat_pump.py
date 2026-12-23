@@ -247,17 +247,11 @@ class HeatPumpController(BasicProsumerController):
         if np.isnan(max_cop):
             max_cop = None
         if max_cop is not None and cop_hp > max_cop + 1e-3:
-            # If the cop is too high, consider calculate which condenser output temperature the HP can reach
-            # with the max cop
-            t_cond_out_c = (max_cop * (t_evap_in_c + CELSIUS_TO_K) / (max_cop - carnot_efficiency)) - CELSIUS_TO_K
-            (q_cond_kw, p_comp_kw, q_evap_kw, cop_hp,
-             mdot_cond_kg_per_s, t_cond_in_c, t_cond_out_c,
-             mdot_evap_kg_per_s, t_evap_in_c, t_evap_out_c) = self._calculate_heat_pump(prosumer,
-                                                                                        mdot_cond_kg_per_s,
-                                                                                        t_cond_out_c,
-                                                                                        t_cond_in_c,
-                                                                                        t_evap_in_c,
-                                                                                        pinch_c)
+            # max_cop bounds efficiency: cap the COP, keep the requested t_cond_out.
+            cop_hp = max_cop
+            p_comp_kw = q_cond_kw / cop_hp
+            q_evap_kw = q_cond_kw - p_comp_kw
+            mdot_evap_kg_per_s = q_evap_kw / (cp_evap_kj_per_kgk * abs(t_evap_out_c - t_evap_in_c))
         max_t_cond_out_c = self._get_element_param(prosumer, 'max_t_cond_out_c')
         if np.isnan(max_t_cond_out_c):
             max_t_cond_out_c = None
@@ -379,6 +373,12 @@ class HeatPumpController(BasicProsumerController):
         # FixMe: Is it okay to use the condenser input temperature ?
         cop_carnot = (t_cond_out_c + pinch_c + CELSIUS_TO_K) / (t_cond_out_c - t_evap_in_c)
         cop_hp = carnot_efficiency * cop_carnot
+
+        # Enforce max_cop here too: q_evap is fixed, so p_comp (and q_cond) rise.
+        max_cop = self._get_element_param(prosumer, 'max_cop')
+        if not np.isnan(max_cop) and cop_hp > max_cop + 1e-3:
+            cop_hp = max_cop
+
         p_comp_kw = q_evap_kw / (cop_hp - 1)
         q_cond_kw = q_evap_kw + p_comp_kw
 
@@ -553,6 +553,17 @@ class HeatPumpController(BasicProsumerController):
         for mdot_kg_per_s in result_mdot_tab_kg_per_s:
             result_fluid_mix.append({FluidMixMapping.TEMPERATURE_KEY: t_cond_out_c,
                                      FluidMixMapping.MASS_FLOW_KEY: mdot_kg_per_s})
+
+        # Forced ON at near-zero duty, COP < 1 makes q_evap slightly negative: floor it at 0, so no
+        # heat is drawn from the source (no flow on a free source, a fixed supplied flow is bypassed).
+        # q_cond and p_comp are kept: q_cond < p_comp, the difference is lost by the compressor (no heat created)
+        if q_evap_kw < 0.0:
+            assert q_evap_kw > -5.0, (
+                f"Heat Pump {self.name} q_evap_kw grossly negative ({q_evap_kw}) "
+                f"for timestep {self.time} in prosumer {prosumer.name}")
+            q_evap_kw = 0.0
+            mdot_evap_kg_per_s = max(mdot_evap_kg_per_s, 0.0)
+            t_evap_out_c = t_evap_in_c
 
         result = np.array([[q_cond_kw, p_comp_kw, q_evap_kw, cop_hp,
                             mdot_cond_kg_per_s, t_cond_in_c, t_cond_out_c,

@@ -294,10 +294,24 @@ class DryCoolerController(BasicProsumerController):
         n_nom_rpm = self._get_element_param(prosumer, 'n_nom_rpm')
         p_fan_nom_kw = self._get_element_param(prosumer, 'p_fan_nom_kw')
         qair_nom_m3_per_h = self._get_element_param(prosumer, 'qair_nom_m3_per_h')
+        fans_number = self._get_element_param(prosumer, 'fans_number')
         a = p_fan_nom_kw / (n_nom_rpm ** 3)
         b = qair_nom_m3_per_h / n_nom_rpm
         n_rpm = mdot_air_m3_per_h / b
-        p_fans_kw = a * n_rpm ** 3 * self._get_element_param(prosumer, 'fans_number')
+
+        # Optional speed / per-fan power bounds while rejecting heat (see dry_cooler.rst).
+        # p_fan = a·n³ is monotonic in n, so every bound is applied to n_rpm.
+        # A table saved before these columns existed has none of them: no bound (NaN).
+        if mdot_air_kg_per_s > 1e-6:
+            min_pct, max_pct, min_p_kw, max_p_kw = (
+                np.nan if value is None else float(value)
+                for value in (self._get_element_param(prosumer, name)
+                              for name in ('min_fan_speed_pct', 'max_fan_speed_pct', 'min_p_fan_kw', 'max_p_fan_kw')))
+            for bound, pick in ((min_pct / 100. * n_nom_rpm, max), (max_pct / 100. * n_nom_rpm, min),
+                                (np.cbrt(min_p_kw / a), max), (np.cbrt(max_p_kw / a), min)):
+                if not np.isnan(bound):
+                    n_rpm = pick(n_rpm, bound)
+        p_fans_kw = a * n_rpm ** 3 * fans_number
 
         return (q_exchanged_kw, p_fans_kw, n_rpm, mdot_air_m3_per_h,
                 mdot_air_kg_per_s, t_air_in_c, t_air_out_c,
@@ -348,6 +362,9 @@ class DryCoolerController(BasicProsumerController):
         t_out_required_c = self._get_input('t_out_c', prosumer)
         if np.isnan(t_out_required_c):
             t_out_required_c = self._get_element_param(prosumer, 't_fluid_out_nom_c')
+        else:
+            # A dry cooler cannot warm the fluid: saturate an infeasible external setpoint at the inlet.
+            t_out_required_c = min(t_out_required_c, t_in_supplied_c)
 
         assert not np.isnan(t_in_supplied_c), f"Dry Cooler {self.name} t_in_supplied_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
         assert not np.isnan(t_out_required_c), f"Dry Cooler {self.name} t_out_required_c is NaN for timestep {self.time} in prosumer {prosumer.name}"

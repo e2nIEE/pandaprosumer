@@ -61,7 +61,12 @@ class FluidMixMapping(BaseMapping):
         if self._check_order():
             self.check_controllers_orders(initiator_controller, responder_controller)
 
-        initiator_mapped_results = initiator_controller.result_mass_flow_with_temp[self.order]
+        results = initiator_controller.result_mass_flow_with_temp
+        if results is None or self.order >= len(results):
+            n_results = 0 if results is None else len(results)
+            raise ValueError(f"FluidMix mapping: initiator '{initiator_controller.name}' has {n_results} fluid "
+                             f"output(s), none for mapping order {self.order}")
+        initiator_mapped_results = results[self.order]
         initiator_temperature = initiator_mapped_results[self.TEMPERATURE_KEY]
         initiator_mass_flow = initiator_mapped_results[self.MASS_FLOW_KEY]
 

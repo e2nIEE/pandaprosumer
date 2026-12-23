@@ -358,6 +358,12 @@ class StratifiedHeatStorageController(BasicProsumerController):
         else:
             t_required_in_c = t_demand_out_c
 
+        # Optional charging target: without it the tank is charged at the demand's feed temperature
+        # only, and stores no margin above it.
+        t_charge_target_c = self._get_element_param(prosumer, 't_charge_target_c')
+        if not np.isnan(t_charge_target_c):
+            t_required_in_c = max(t_required_in_c, float(t_charge_target_c))
+
         # TODO: Is the return temp the bottom layer temp or the responders' t_return ?
         t_charge_out_c = self._t_charge_out
 
@@ -383,11 +389,18 @@ class StratifiedHeatStorageController(BasicProsumerController):
         if max_charge_mdot is not None and not np.isnan(max_charge_mdot):
             mdot_charge_kg_per_s = min(mdot_charge_kg_per_s, float(max_charge_mdot))
 
-        mdot_required_kg_per_s = mdot_demand_kg_per_s + mdot_charge_kg_per_s
+        # Request the iso-energy bypass flow, as split in _calculate_heat_storage.
+        if t_required_in_c > t_demand_out_c:
+            mdot_bypass_kg_per_s = self._iso_energy_bypass_mdot(mdot_demand_kg_per_s, t_demand_out_c,
+                                                                t_demand_in_c, t_required_in_c)
+        else:
+            mdot_bypass_kg_per_s = mdot_demand_kg_per_s
+
+        mdot_required_kg_per_s = mdot_bypass_kg_per_s + mdot_charge_kg_per_s
         if mdot_required_kg_per_s == 0:
             t_required_out_c = t_required_in_c
         else:
-            t_required_out_c = (mdot_demand_kg_per_s * t_demand_in_c + mdot_charge_kg_per_s * t_charge_out_c) / mdot_required_kg_per_s
+            t_required_out_c = (mdot_bypass_kg_per_s * t_demand_in_c + mdot_charge_kg_per_s * t_charge_out_c) / mdot_required_kg_per_s
 
         if not np.isnan(self.t_previous_out_charge_c):
             mdot_charge_kg_per_s = mdot_demand_kg_per_s * (t_demand_in_c - t_required_out_c) / (t_required_out_c - t_charge_out_c)
@@ -434,8 +447,34 @@ class StratifiedHeatStorageController(BasicProsumerController):
                    for z in range(self.N_l) if self._layer_temps_c[z] >= t_extraction_c - .1]) / 3.6e6
         return ret
 
+    @staticmethod
+    def _iso_energy_bypass_mdot(mdot_demand_kg_per_s, t_demand_out_c, t_demand_in_c, t_supply_c):
+        """
+        Bypass mass flow that, supplied at t_supply_c and returned at t_demand_in_c, carries the demand energy:
+        mdot_demand·(t_demand_out − t_demand_in)/(t_supply − t_demand_in). Falls back to mdot_demand if t_supply
+        is not above t_demand_in.
+        """
+        if t_supply_c - t_demand_in_c > 1e-9:
+            return mdot_demand_kg_per_s * (t_demand_out_c - t_demand_in_c) / (t_supply_c - t_demand_in_c)
+        return mdot_demand_kg_per_s
+
     def _calculate_heat_storage(self, prosumer, mdot_demand_kg_per_s, t_received_in_c, t_demand_out_c, t_demand_in_c,
                                 t_discharge_out_c, mdot_received_kg_per_s, t_charge_out_c):
+
+        # A NaN received / demand side means no flow (upstream off or no demand): the side carries no
+        # energy, so use finite placeholders, else 0 * NaN poisons every layer in the TVD solver.
+        if np.isnan(mdot_received_kg_per_s):
+            mdot_received_kg_per_s = 0.0
+        if np.isnan(t_received_in_c):
+            assert mdot_received_kg_per_s == 0, (
+                f"SHS {self.name}: t_received_in_c is NaN with a non-zero mdot_received_kg_per_s "
+                f"({mdot_received_kg_per_s}) at timestep {self.time}")
+            t_received_in_c = float(self._layer_temps_c[-1])
+        if np.isnan(t_demand_in_c):
+            assert mdot_demand_kg_per_s == 0, (
+                f"SHS {self.name}: t_demand_in_c is NaN with a non-zero mdot_demand_kg_per_s "
+                f"({mdot_demand_kg_per_s}) at timestep {self.time}")
+            t_demand_in_c = float(self._layer_temps_c[0])
 
         if not self.bypass:
             mdot_charge_kg_per_s = mdot_received_kg_per_s
@@ -443,12 +482,9 @@ class StratifiedHeatStorageController(BasicProsumerController):
             mdot_bypass_kg_per_s = 0
             t_bypass_in_c = t_received_in_c
         else:
-            # mass flow to provide at self._t_charge_c to provide the same energy to the demand
-            if t_received_in_c - t_demand_out_c > 0:
-                delta_t_demand_c = t_demand_out_c - t_demand_in_c
-                mdot_toprovide_kg_per_s = mdot_demand_kg_per_s * delta_t_demand_c / (t_received_in_c - t_demand_out_c)
-            else:
-                mdot_toprovide_kg_per_s = mdot_demand_kg_per_s
+            # Bypass flow delivered at t_received_in_c that carries the demand energy
+            mdot_toprovide_kg_per_s = self._iso_energy_bypass_mdot(mdot_demand_kg_per_s, t_demand_out_c,
+                                                                   t_demand_in_c, t_received_in_c)
             if mdot_toprovide_kg_per_s > mdot_received_kg_per_s:
                 # If this energy cannot be provided, no charging but discharge
                 mdot_bypass_kg_per_s = mdot_received_kg_per_s
@@ -462,12 +498,18 @@ class StratifiedHeatStorageController(BasicProsumerController):
                             t_demand_out_c - t_discharge_out_c)
                 else:
                     mdot_discharge_kg_per_s = mdot_demand_kg_per_s - mdot_bypass_kg_per_s
-                if mdot_discharge_kg_per_s < 0:
-                    # else, calculate the discharge mass flow to get the same energy
-                    # (considering that the return temperature would be the same)
-                    e_demand = mdot_demand_kg_per_s * (t_demand_out_c - t_demand_in_c)
-                    e_bypass = mdot_bypass_kg_per_s * (t_received_in_c - t_demand_out_c)
-                    mdot_discharge_kg_per_s = (e_demand - e_bypass) / (t_discharge_out_c - t_demand_in_c)
+                if mdot_discharge_kg_per_s <= 0 and mdot_demand_kg_per_s > 0:
+                    # The mixing formula gives no discharge (e.g. no bypass flow): discharge the demand energy the
+                    # bypass leaves, while the outlet layer is above min_useful_temp_c (below it the tank is spent).
+                    t_min_useful_c = self._get_element_param(prosumer, 'min_useful_temp_c')
+                    if np.isnan(t_min_useful_c):
+                        t_min_useful_c = t_demand_in_c + 1.0  # ≥1 K usable ΔT floor
+                    if t_discharge_out_c >= t_min_useful_c and t_discharge_out_c - t_demand_in_c > 0.5:
+                        e_demand = mdot_demand_kg_per_s * (t_demand_out_c - t_demand_in_c)
+                        e_bypass = mdot_bypass_kg_per_s * (t_received_in_c - t_demand_in_c)
+                        mdot_discharge_kg_per_s = max(0.0, (e_demand - e_bypass) / (t_discharge_out_c - t_demand_in_c))
+                    else:
+                        mdot_discharge_kg_per_s = 0.0
             else:
                 # If this energy can be provided, charging with the extra mass flow
                 mdot_bypass_kg_per_s = mdot_toprovide_kg_per_s
@@ -548,7 +590,7 @@ class StratifiedHeatStorageController(BasicProsumerController):
             t_delivered_out_c = t_discharge_out_c
 
         if abs(mdot_charge_kg_per_s + mdot_bypass_kg_per_s) < 1e-3:
-            t_received_out_c = self._t_received_in_c
+            t_received_out_c = t_received_in_c
         else:
             t_received_out_c = (mdot_charge_kg_per_s * t_charge_out_c + mdot_bypass_kg_per_s * t_demand_in_c) / (mdot_charge_kg_per_s + mdot_bypass_kg_per_s)
 

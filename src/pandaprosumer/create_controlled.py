@@ -689,6 +689,10 @@ def create_controlled_dry_cooler(prosumer,
                                  adiabatic_mode=False,
                                  phi_adiabatic_sat_percent=99,
                                  min_delta_t_air_c=0,
+                                 min_fan_speed_pct=np.nan,
+                                 min_p_fan_kw=np.nan,
+                                 max_fan_speed_pct=np.nan,
+                                 max_p_fan_kw=np.nan,
                                  name=None,
                                  index=None,
                                  in_service=True,
@@ -725,6 +729,15 @@ def create_controlled_dry_cooler(prosumer,
            **phi_adiabatic_sat_percent** (float, default 99) - Adiabatic Pre-Cooling saturation level [%]
 
            **min_delta_t_air_c** (float, default 0) - Minimum air temperature difference [C]
+
+           **min_fan_speed_pct** (float, default NaN) - Minimum fan speed, % of n_nom_rpm, while rejecting heat; \
+               NaN disables [%]
+
+           **min_p_fan_kw** (float, default NaN) - Minimum power per fan while rejecting heat; NaN disables [kW]
+
+           **max_fan_speed_pct** (float, default NaN) - Maximum fan speed, % of n_nom_rpm; NaN disables [%]
+
+           **max_p_fan_kw** (float, default NaN) - Maximum power per fan; NaN disables [kW]
 
            **name** (string, default None) - The name for this dry cooler
 
