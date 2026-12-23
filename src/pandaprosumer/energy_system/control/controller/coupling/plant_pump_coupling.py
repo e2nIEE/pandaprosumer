@@ -10,6 +10,9 @@ capped at the plant's outlet temperature (a surplus is dumped). The return tempe
 a step, so the supply temperature is iterated with the network solve (secant steps) until both agree; the plant
 is not run again, so stateful elements are not stepped twice. The plant is always asked for the pump's setpoint
 at creation: asking for the latest solved supply would ratchet the target down step after step.
+
+The heat is fixed on the first pass the plant delivers on (a plant may need several passes of the control
+loop); a plant that delivers nothing is waited for `MAX_PLANT_WAIT_PASSES` passes, then gives no heat.
 """
 
 import logging
@@ -26,6 +29,14 @@ logger = logging.getLogger(__name__)
 SUPPLY_TEMPERATURE_TOLERANCE_K = 1e-3
 MAX_SUPPLY_ITERATIONS = 20
 MIN_SECANT_SLOPE = 1e-6  # below it the secant step is unreliable: plain substitution instead
+# Passes of the control loop the coupling waits for a plant that has not delivered yet, before taking no heat.
+MAX_PLANT_WAIT_PASSES = 10
+
+
+def has_delivered(delivered):
+    """True once the plant mapped water into the coupling in this step (NaN until then)."""
+    return not (np.isnan(delivered[FluidMixMapping.TEMPERATURE_KEY])
+                or np.isnan(delivered[FluidMixMapping.MASS_FLOW_KEY]))
 
 
 def plant_heat_w(mdot_plant_kg_per_s, t_plant_k, t_inlet_k, cp_j_per_kgk):
@@ -61,6 +72,7 @@ class PlantPumpCouplingControl(NetworkCouplingControl):
         self.t_plant_k = np.nan
         self.settled = False
         self.iterations = 0
+        self.wait_passes = 0
         self.previous = None  # (supply temperature solved, its residual) of the previous iteration
 
     def time_step(self, net, time):
@@ -85,15 +97,24 @@ class PlantPumpCouplingControl(NetworkCouplingControl):
         net[self.element_name].at[self.element_index[0], "t_flow_k"] = t_flow_k
 
     def control_step(self, net):
-        """Fix the plant's heat on the first pass, then move the supply temperature towards the network's answer."""
+        """
+        Fix the plant's heat on the first pass it delivered on, then move the supply temperature towards the
+        network's answer.
+        """
         def cp(t_k):
             return float(net.fluid.get_heat_capacity(t_k))
 
         # supply temperature the latest network solve used
         solved_k = float(net[self.element_name].at[self.element_index[0], "t_flow_k"])
         if self.heat_w is None:
-            # First pass: the plant just ran on the flow and return temperature of the latest solve.
             delivered = self.input_mass_flow_with_temp
+            if not has_delivered(delivered) and self.wait_passes < MAX_PLANT_WAIT_PASSES:
+                # The plant runs again on the next pass: leave the network as solved, stay unconverged.
+                self.wait_passes += 1
+                return
+            if self.wait_passes:
+                logger.debug("%s: the plant delivered after %d more pass(es)", self.name, self.wait_passes)
+            # The plant just ran on the flow and return temperature of the latest solve.
             super().control_step(net)
             _, t_inlet_k = self._pump_result(net)
             t_plant_k = float(delivered[FluidMixMapping.TEMPERATURE_KEY]) + CELSIUS_TO_K

@@ -7,7 +7,8 @@ import numpy as np
 from pandapipes import call_lib
 
 from pandaprosumer.controller.base import BasicProsumerController
-from pandaprosumer.constants import CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C, MAX_RERUN
+from pandaprosumer.constants import (CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C, MAX_RERUN,
+                                     WATER_FREEZING_POINT_C)
 from pandaprosumer.mapping import FluidMixMapping
 from pandaprosumer.library.heat_exchanger_utils import compute_temp
 
@@ -67,6 +68,9 @@ class HeatExchangerController(BasicProsumerController):
         self.t_previous_1_out_c = np.nan
         self.t_previous_1_in_c = np.nan
         self.mdot_previous_1_kg_per_s = np.nan
+        # What the secondary asked on the step's first pass, and that step's time (see ``control_step``)
+        self._first_ask_time = None
+        self._first_ask = None
 
     # FixMe: Fix the mapping (generic or fluid mix) and how to handle _mdot_feedin_kg_per_s
     @property
@@ -153,6 +157,20 @@ class HeatExchangerController(BasicProsumerController):
                 f"({t_1_out_c}) at timestep {self.time}"
             )
         return t_1_in_c, t_1_out_c, mdot_1_kg_per_s
+
+    def _starved_primary_flow_kg_per_s(self, prosumer, mdot_2_kg_per_s, t_2_out_c, t_2_in_c):
+        """
+        The primary flow the exchanger draws when its feed is too cold to heat with: the flow its secondary demand
+        would need at the nominal primary temperatures.
+        """
+        delta_t_1_nom_c = (self._get_element_param(prosumer, 't_1_in_nom_c')
+                           - self._get_element_param(prosumer, 't_1_out_nom_c'))
+        if delta_t_1_nom_c <= 0 or t_2_out_c <= t_2_in_c:
+            return 0.
+        cp_2_j_per_kgk = self.secondary_fluid.get_heat_capacity(CELSIUS_TO_K + (t_2_out_c + t_2_in_c) / 2)
+        cp_1_j_per_kgk = self.primary_fluid.get_heat_capacity(CELSIUS_TO_K + self._get_element_param(prosumer, 't_1_in_nom_c'))
+        q_asked_w = mdot_2_kg_per_s * cp_2_j_per_kgk * (t_2_out_c - t_2_in_c)
+        return q_asked_w / (cp_1_j_per_kgk * delta_t_1_nom_c)
 
     def calculate_heat_exchanger(self, prosumer, t_2_out_c, t_2_in_c, mdot_2_kg_per_s, t_1_in_c):
         """
@@ -310,6 +328,15 @@ class HeatExchangerController(BasicProsumerController):
 
         return mdot_1_kg_per_s, t_1_in_c, t_1_out_c, mdot_2_kg_per_s, t_2_in_c, t_2_out_c
 
+    def finalize_control(self, container):
+        """
+        Finalizes the step: forget what the exchanger was first asked, so that the next step, even one with the
+        same time stamp (a new run), records its own first ask.
+        """
+        super().finalize_control(container)
+        self._first_ask_time = None
+        self._first_ask = None
+
     def _save_state(self):
         """Backup states before Run"""
         self._backup_state = {
@@ -352,6 +379,11 @@ class HeatExchangerController(BasicProsumerController):
 
         t_out_2_required_c, t_in_2_required_c, mdot_tab_required_kg_per_s = self.t_m_to_deliver(prosumer)
         mdot_2_required_kg_per_s = sum(mdot_tab_required_kg_per_s)
+        if self._first_ask_time != self.time:
+            # On the next passes a demand fed too cold answers with its pass-through (no flow, return = feed):
+            # a starved exchanger must still know what it was first asked.
+            self._first_ask_time = self.time
+            self._first_ask = (t_out_2_required_c, t_in_2_required_c, mdot_2_required_kg_per_s)
 
         t_1_in_c = self._t_feed_in_c
         
@@ -361,18 +393,38 @@ class HeatExchangerController(BasicProsumerController):
         assert not np.isnan(t_in_2_required_c), f"Heat Exchanger {self.name} t_in_2_required_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
         assert not np.isnan(mdot_2_required_kg_per_s), f"Heat Exchanger {self.name} mdot_2_required_kg_per_s is NaN for timestep {self.time} in prosumer {prosumer.name}"
 
-        if mdot_2_required_kg_per_s < 1e-6 or abs(t_out_2_required_c - t_in_2_required_c) < 1e-3:
+        t_in_2_promised_c = t_in_2_required_c
+        too_cold_to_heat = False
+        min_approach_c = min(self._get_element_param(prosumer, 'delta_t_hot_default_c'), 5)
+        if t_1_in_c < t_out_2_required_c + min_approach_c:
+            # Keep a hot-end approach of `min_approach_c` (without it the LMTD asks for a huge primary flow).
+            # Once the outlet reaches the return, guess the return keeping the secondary ΔT, bounded at freezing
+            # (a responder whose return is an outcome answers with the real one and reruns this exchanger).
+            # An outlet landing on the return exchanges nothing.
+            t_out_2_lowered_c = t_1_in_c - min_approach_c
+            if t_out_2_lowered_c < t_in_2_required_c:
+                t_in_2_required_c = max(t_in_2_required_c + t_out_2_lowered_c - t_out_2_required_c,
+                                        WATER_FREEZING_POINT_C)
+            t_out_2_required_c = t_out_2_lowered_c
+            too_cold_to_heat = t_out_2_required_c - t_in_2_required_c < 1e-3
+
+        if mdot_2_required_kg_per_s < 1e-6 or abs(t_out_2_required_c - t_in_2_required_c) < 1e-3 or too_cold_to_heat:
             # If the secondary mass flow is too low, no heat is exchanged: the secondary leaves at its
             # inlet temperature, else the downstream demand books heat the exchanger never delivered.
             t_1_out_c = t_1_in_c
             mdot_1_kg_per_s = 0
+            t_out_2_asked_c, t_in_2_asked_c, mdot_2_asked_kg_per_s = self._first_ask
+            if mdot_2_asked_kg_per_s >= 1e-6 and t_1_in_c < t_out_2_asked_c:
+                # Starved: the valve stays open so the network still circulates and the plant sees the load.
+                mdot_1_kg_per_s = self._starved_primary_flow_kg_per_s(
+                    prosumer, mdot_2_asked_kg_per_s, t_out_2_asked_c, t_in_2_asked_c)
             mdot_2_kg_per_s = mdot_2_required_kg_per_s
-            t_2_in_c = t_in_2_required_c
-            t_2_out_c = t_in_2_required_c
+            t_2_in_c = t_in_2_promised_c
+            t_2_out_c = t_in_2_promised_c
             result_mdot_tab_kg_per_s = self._merit_order_mass_flow(prosumer, mdot_2_kg_per_s,
                                                                    mdot_tab_required_kg_per_s)
-            
-        
+
+
             # Handle case where primary mass flow is provided but no heat exchange occurs (full bypass)
             if not np.isnan(self._mdot_1_provided_kg_per_s):
                 mdot_1_kg_per_s = self._mdot_1_provided_kg_per_s
@@ -380,13 +432,6 @@ class HeatExchangerController(BasicProsumerController):
                 t_1_out_c = t_1_in_c
 
         else:
-            # FixMe: case where t_out_2_required_c == t_in_2_required_c
-            t_out_2_required_c_init = t_out_2_required_c
-            if t_1_in_c < t_out_2_required_c:
-                t_out_2_required_c = t_1_in_c - min(self._get_element_param(prosumer, 'delta_t_hot_default_c'), 5)
-            if t_out_2_required_c < t_in_2_required_c:
-                t_in_2_required_c += t_out_2_required_c - t_out_2_required_c_init
-
             assert t_1_in_c >= t_out_2_required_c, f"Heat Exchanger {self.name} t_1_in_c < t_out_2_required_c ({t_1_in_c} < {t_out_2_required_c}) for timestep {self.time} in prosumer {prosumer.name}"
             assert t_out_2_required_c >= t_in_2_required_c, f"Heat Exchanger {self.name} t_out_2_required_c < t_in_2_required_c ({t_out_2_required_c} < {t_in_2_required_c}) for timestep {self.time} in prosumer {prosumer.name}"
 

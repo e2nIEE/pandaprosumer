@@ -256,6 +256,27 @@ class TestForcedDischarge:
         assert (_bypass(shs) > 0).all()
         np.testing.assert_allclose(dfs["hd"]["q_uncovered_kw"], 0.0, atol=1.0)
 
+    def test_discharge_of_a_drained_tank_gives_what_it_holds_and_the_source_the_rest(self):
+        """
+        A discharge scheduled from a drained tank: the tank gives at most the scheduled mass of its real layers,
+        never water under min_useful_temp_c, and the source covers the rest.
+        """
+        setpoint = 30.0  # 9 t per step: more than the hot top holds
+        # bottom first: cold, then lukewarm water above the demand return but under min_useful_temp_c, a thin hot top
+        drained = [T_RETURN_DEMAND] * 10 + [MIN_USEFUL - 2.0] * (N_LAYERS - 12) + [65.0] * 2
+        dfs = _run(charge_setpoints=[0.0] * N_STEPS, discharge_setpoints=[setpoint] * N_STEPS,
+                   init_layer_temps_c=drained)
+        shs = dfs["shs"]
+        assert (shs["q_discharge_kw"] > 0).iloc[0], "the hot top is discharged first"
+        assert (shs["mdot_discharge_kg_per_s"] <= setpoint + 1e-6).all(), shs["mdot_discharge_kg_per_s"]
+        discharging = shs["mdot_discharge_kg_per_s"] > 1e-6
+        assert (shs.loc[discharging, "t_discharge_out_c"] >= MIN_USEFUL - 0.5).all(), shs["t_discharge_out_c"]
+        assert (dfs["hd"]["q_uncovered_kw"] <= 1.0).all(), dfs["hd"]["q_uncovered_kw"]
+        assert dfs["hp"]["q_cond_kw"].iloc[-1] > 50.0, "the HP takes over what the drained tank no longer holds"
+        _assert_shs_balances(shs)
+        _assert_demand_interface(dfs)
+        _assert_source_interface(dfs)
+
     def test_zero_discharge_setpoint_forces_no_discharge(self):
         """Demand larger than a weak HP can serve: free logic discharges, 0.0 forbids it."""
         hot = list(np.linspace(58.0, 65.0, N_LAYERS))

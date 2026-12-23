@@ -34,6 +34,7 @@ class NetworkCouplingControl(BasicProsumerController):
         self.mdot_fluid_map_input_col = mdot_fluid_map_input_col
         self.temp_fluid_map_output_idx = temp_fluid_map_output_idx
         self.mdot_fluid_map_output_idx = mdot_fluid_map_output_idx
+        self._written_inputs = None  # the prosumer outputs control_step last wrote into the network
         if self.temp_fluid_map_output_idx is not None and self.mdot_fluid_map_output_idx is not None:
             if not (len(self.result_columns) > temp_fluid_map_output_idx
                     and len(self.result_columns) > mdot_fluid_map_output_idx):
@@ -56,12 +57,28 @@ class NetworkCouplingControl(BasicProsumerController):
         mdot_required_kg_per_s = np.array(net["res_" + self.element_name].loc[self.element_index, self.mdot_required_kg_per_s])
         return tfeed_required_c, treturn_required_c, mdot_required_kg_per_s
 
+    def is_converged(self, net):
+        """
+        Converged once applied AND the prosumer outputs mapped into it are still the ones it wrote into the network.
+
+        A prosumer controller may run again after this coupling wrote its outputs, within the same level (a heat
+        exchanger rerun once its demand answers with the real return). Unconverged, the coupling writes the final
+        outputs and the network is solved again.
+        """
+        if not super().is_converged(net):
+            return False
+        written = self._written_inputs
+        if written is None or self.inputs is None or np.size(self.inputs) == 0:
+            return True
+        return bool(np.allclose(np.nan_to_num(self.inputs, nan=0.), written, rtol=1e-6, atol=1e-6))
+
     def control_step(self, net):
         super().control_step(net)
         # EnergySystem Generic mappings inputs and outputs
         # Replace NaNs with 0
         clean_inputs = np.nan_to_num(self.inputs, nan=0.)  # FixMe: should avoid nan case
         net[self.element_name].loc[self.element_index, self.input_columns] = clean_inputs
+        self._written_inputs = np.array(clean_inputs, dtype=float, copy=True)
 
         results = np.array(net["res_" + self.element_name].loc[self.element_index, self.result_columns])
 

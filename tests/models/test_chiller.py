@@ -196,9 +196,8 @@ class TestChiller:
         )
         chiller_controller = prosumer.controller.iloc[chiller_controller_idx].object
         q_load_kw = 10000.
-        chiller_controller.q_to_deliver_kw = lambda prosumer: q_load_kw
 
-        chiller_controller.inputs = np.array([[7., 12., 30., 5, 0, 0.85, 337320, 1]])
+        chiller_controller.inputs = np.array([[7., 12., 30., 5, q_load_kw, 0.85, 337320, 1]])
         chiller_controller.time_step(prosumer, "2020-01-01 00:00:00")
         chiller_controller.control_step(prosumer)
 
@@ -207,10 +206,9 @@ class TestChiller:
         q_evap_kw = chiller_controller.step_results[0, chiller_controller.result_columns.index("q_evap_kw")]
         assert q_evap_kw == pytest.approx(q_load_kw)
 
-    def test_controller_run_control_invalid_source_temperature(self):
+    def test_controller_run_control_switched_off(self):
         """
-        Test the Chiller controller with source temperature too low to operate.
-        Expect the chiller to not be activated.
+        A chiller switched off (ctrl = 0) does not run, whatever its cooling load.
         """
         prosumer = create_empty_prosumer_container()
         period_idx = _default_period(prosumer)
@@ -220,8 +218,8 @@ class TestChiller:
         )
         chiller_controller = prosumer.controller.iloc[chiller_controller_idx].object
 
-        # Set inputs with unreasonably low source temperature
-        chiller_controller.inputs = np.array([[250.15, 285.15, 303.15, 5, 10000, 0.85, 337320, 1]])
+        # t_set_pt_c, t_in_ev_c, t_in_cond_c, dt_cond_c, q_load_kw, n_is, q_max_kw, ctrl
+        chiller_controller.inputs = np.array([[7.0, 12.0, 30.0, 5, 100, 0.85, 200, 0]])
 
         chiller_controller.time_step(prosumer, "2020-01-01 00:00:00")
         chiller_controller.control_step(prosumer)
@@ -240,13 +238,13 @@ class TestChiller:
         idx = create_controlled_chiller(prosumer, order=0, period=period_idx, n_ref="R410A")
         chiller = prosumer.controller.iloc[idx].object
 
-        # Providing inputs with control flag ON (1), but setpoint > inlet
-        chiller.inputs = np.array([[280.15, 285.15, 303.15, 5, 15000, 0.85, 337320, 1]])
+        # Providing inputs with control flag ON (1), but setpoint (14 degC) > inlet (12 degC)
+        chiller.inputs = np.array([[14.0, 12.0, 30.0, 5, 150, 0.85, 200, 1]])
 
         chiller.time_step(prosumer, prosumer.period.iloc[0]["start"])
         chiller.control_step(prosumer)
 
-        expected_outputs = np.array([[0.0, 0.0, 0.0, 0.0, 0.0, 285.15, 303.15, 0.0, 0.0, 0.0]])
+        expected_outputs = np.array([[0.0, 0.0, 0.0, 0.0, 0.0, 12.0, 30.0, 0.0, 0.0, 0.0]])
 
         assert np.allclose(chiller.step_results, expected_outputs, rtol=1e-3)
 
@@ -268,9 +266,7 @@ class TestChiller:
         idx = create_controlled_chiller(prosumer, order=0, period=_default_period(prosumer), n_ref="R410A",
                                         w_evap_pump=0.0, w_cond_pump=0.0)  # the refrigeration cycle alone
         chiller = prosumer.controller.iloc[idx].object
-        chiller.q_to_deliver_kw = lambda _prosumer: 100.0  # a cooling demand of 100 kW
-
-        # t_set_pt_c, t_in_ev_c, t_in_cond_c, dt_cond_c, q_load_kw, n_is, q_max_kw, ctrl
+        # t_set_pt_c, t_in_ev_c, t_in_cond_c, dt_cond_c, q_load_kw, n_is, q_max_kw, ctrl: a 100 kW cooling load
         chiller.inputs = np.array([[7.0, 12.0, 30.0, 5.0, 100.0, 0.7, 200.0, 1]])
         chiller.time_step(prosumer, prosumer.period.iloc[0]["start"])
         chiller.control_step(prosumer)
@@ -281,3 +277,34 @@ class TestChiller:
         assert q_cond > q_evap  # the condenser rejects the cooling plus the compressor work
         assert t_out_ev == pytest.approx(7.0)
         assert t_out_cond == pytest.approx(35.0)
+
+    @pytest.mark.parametrize("q_load_kw, heat_asked_kw, q_evap_kw, unmet_kw", [
+        (50.0, 0.0, 50.0, 0.0),
+        (50.0, 75.0, 50.0, 0.0),
+        (50.0, 500.0, 50.0, 0.0),  # the heat its condenser's consumer asks for is not a cooling load
+        (0.0, 75.0, 0.0, None),  # no cooling load: off
+        (np.nan, 60.0, 60.0, None),  # an unmapped load falls back on what the responders ask for
+        (260.0, 0.0, 200.0, 60.0),  # capped at the capacity
+    ])
+    def test_the_cooling_load_drives_the_evaporator(self, q_load_kw, heat_asked_kw, q_evap_kw, unmet_kw):
+        """The evaporator follows ``q_load_kw`` when mapped, whatever the heat its responders ask for."""
+        prosumer = create_empty_prosumer_container()
+        idx = create_controlled_chiller(prosumer, order=0, period=_default_period(prosumer), n_ref="R410A")
+        chiller = prosumer.controller.iloc[idx].object
+
+        class _HeatConsumer:  # e.g. a heat demand fed from the condenser
+            def q_to_receive_kw(self, _prosumer):
+                return heat_asked_kw
+
+        chiller._get_generic_mapped_responders = lambda _prosumer: [_HeatConsumer()]
+        # t_set_pt_c, t_in_ev_c, t_in_cond_c, dt_cond_c, q_load_kw, n_is, q_max_kw, ctrl
+        chiller.inputs = np.array([[7.0, 12.0, 30.0, 5.0, q_load_kw, 0.7, 200.0, 1]])
+        chiller.time_step(prosumer, prosumer.period.iloc[0]["start"])
+        chiller.control_step(prosumer)
+
+        res = dict(zip(chiller.obj.result_columns, chiller.step_results[0]))
+        assert res["q_evap_kw"] == pytest.approx(q_evap_kw)
+        if unmet_kw is not None:
+            assert res["unmet_load_kw"] == pytest.approx(unmet_kw, abs=1e-9)
+        if q_evap_kw == 0:
+            assert res["q_cond_kw"] == 0.0

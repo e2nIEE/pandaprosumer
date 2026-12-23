@@ -71,13 +71,23 @@ class ChillerController(BasicProsumerController):
     def _ctrl(self):
         return self._get_input("ctrl")
 
+    @property
+    def _q_load_kw(self):
+        return self._get_input("q_load_kw")
+
     def q_to_deliver_kw(self, prosumer):
         """
-        Calculates the heat to deliver in kW.
+        The cooling load in kW: the ``q_load_kw`` input when it is mapped, else what the responders ask for.
+
+        A chiller's responders are usually fed from its condenser (a heat demand, a dry cooler): what they ask
+        for is heat, not cooling. With ``q_load_kw`` mapped, the condenser heat follows from the cooling load.
 
         :param prosumer: The prosumer object
-        :return: Heat to deliver in kW
+        :return: Cooling load in kW
         """
+        q_load_kw = self._q_load_kw
+        if q_load_kw is not None and not np.isnan(q_load_kw):
+            return max(float(q_load_kw), 0.)
         q_to_deliver_kw = 0.
         for responder in self._get_generic_mapped_responders(prosumer):
             q_to_deliver_kw += responder.q_to_receive_kw(prosumer)
