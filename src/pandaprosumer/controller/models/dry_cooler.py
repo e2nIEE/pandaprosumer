@@ -231,7 +231,7 @@ class DryCoolerController(BasicProsumerController):
             a_cold = min_a
             q_ratio = delta_t_cold_c / (min_a * lmtd_nom)
             q_exchanged_w = q_ratio * q_exchanged_nom_w
-            # FixMe: Change the mass flow rate at inlet ! (max mdot dependent on temp level) (could also change temp?)
+            # Less fluid flow through the exchanger: the rest of the supplied flow bypasses it (see control_step)
             mdot_fluid_kg_per_s = q_exchanged_w / (cp_fluid_j_per_kgk * delta_t_fluid_c)
             # delta_t_cold_c = _calculate_cold_temperature_difference(a, delta_t_hot)
             t_air_out_c = min_t_air_out_c
@@ -380,7 +380,7 @@ class DryCoolerController(BasicProsumerController):
             if mdot_fluid_kg_per_s > mdot_supplied_kg_per_s:
                 # If the primary mass flow is higher than the one required by the Cooler,
                 # recalculate the secondary mass flow to reduce the heat demand to reduce the primary mass flow
-                # ToDo: This case should never happen for the dry cooler ?
+                # Only float noise: the exchanger calculation never raises the fluid flow above the supplied one
                 self._check(abs(mdot_fluid_kg_per_s - mdot_supplied_kg_per_s) < .01,
                             f"mdot_fluid_kg_per_s != mdot_supplied_kg_per_s "
                             f"({mdot_fluid_kg_per_s} != {mdot_supplied_kg_per_s})", prosumer)
@@ -414,7 +414,6 @@ class DryCoolerController(BasicProsumerController):
 
         self._check(round(t_fluid_out_c, 4) <= round(t_fluid_in_c, 4), f"t_fluid_out_c > t_fluid_in_c ({t_fluid_out_c} > {t_fluid_in_c})", prosumer)
 
-        # ToDo: Add a condition to check whether the mass flows are equal
         if np.isnan(self.t_keep_return_c) or mdot_fluid_kg_per_s == 0 or abs(t_fluid_out_c - self.t_keep_return_c) < TEMPERATURE_CONVERGENCE_THRESHOLD_C:  # or len(self._get_mapped_initiators_on_same_level(prosumer)) == 0:
             # If the actual output temperature is the same as the promised one, the controller is correctly applied
             self.finalize(prosumer, result)

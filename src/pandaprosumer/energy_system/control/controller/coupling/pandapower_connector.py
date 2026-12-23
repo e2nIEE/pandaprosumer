@@ -40,7 +40,7 @@ class PowerConnectorController(BasicProsumerController):
         super().control_step(prosumer)
         # Just take the input and mapp it to the ppower network so it will be written to the corresponding load element
         # The power is positive for load, negative for electricity generation
-        # ToDo: Better using GenericMapping with application='subtract' or 2  different inputs, one for consumption and one for generation ?
+        # A generation can be mapped into p_kw with a GenericMapping and application_operation='subtract'
         result = np.array([[self._get_input('p_kw')]])
         self.finalize(prosumer, result)
 

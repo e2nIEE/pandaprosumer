@@ -14,7 +14,7 @@ from pandaprosumer.controller.min_on_off_time import MinOnOffTimeMixin
 def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_kgk, heating_value_kj_per_kg, 
                                efficiency_percent, max_q_kw, min_q_kw, q_previous_kw, delta_t_previous_c,
                                max_ramp_up_kw_per_s, max_ramp_down_kw_per_s, time_step_s, allow_stop, max_t_out_c=None):
-        # FixMe: q_fluid_kw reaches zero only if the max_ramp_down allows it
+        # A stop is ramped down too: q_fluid_kw reaches 0 only as fast as max_ramp_down_kw_per_s allows
         # Fast turn on / turn off is prevented by min_on_time_s / min_off_time_s (MinOnOffTimeMixin)
         
         # Calculate the demand heating power

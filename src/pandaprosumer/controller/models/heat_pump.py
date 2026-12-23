@@ -218,7 +218,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
     def _calculate_heat_pump(self, prosumer, mdot_cond_kg_per_s, t_cond_out_c, t_cond_in_c, t_evap_in_c, pinch_c):
         """
         Main method for Heat Pump physical calculation during one time step
-        FixMe: Use cop_hp or cop_lz ? (Need electric consumption data)
+        COP: Carnot or Lorenz, from the element's 'mode' (default 'lorenz', see _cop_mode)
         FixMe: Check how the out of range cases should be manage (need data ?)
         """
         cp_cond_kj_per_kgk = self.cond_fluid.get_heat_capacity(CELSIUS_TO_K + (t_cond_out_c + t_cond_in_c) / 2) / 1000

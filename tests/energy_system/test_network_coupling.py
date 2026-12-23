@@ -175,7 +175,7 @@ class TestNetworkCoupling:
         ow_time_steps = pd.date_range(sample_prosumer_period.iloc[0]["start"], sample_prosumer_period.iloc[0]["end"],
                                       freq='%ss' % int(sample_prosumer_period.iloc[0]["resolution_s"]),
                                       tz=sample_prosumer_period.iloc[0]["timezone"])
-        OutputWriter(net, ow_time_steps, log_variables=[])  # FixMe: should not be needed in last version of ppipes
+        OutputWriter(net, ow_time_steps, log_variables=[])  # empty writers: the run's default ones would log result tables
         OutputWriter(net_power, ow_time_steps, log_variables=[])
 
         pump_elmt_index = 0
@@ -186,7 +186,7 @@ class TestNetworkCoupling:
                                                                  element_name='circ_pump_pressure',
                                                                  temp_fluid_map_input_col=['t_flow_k'],
                                                                  mdot_fluid_map_input_col=['mdot_flow_kg_per_s'],
-                                                                 # FixMe: doesn't exist in circ_pump_pressure
+                                                                 # ignored by a pressure pump; NetworkCouplingControl needs both columns
                                                                  level=4,
                                                                  order=0)
 

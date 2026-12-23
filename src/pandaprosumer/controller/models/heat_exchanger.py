@@ -73,9 +73,9 @@ class HeatExchangerController(BasicProsumerController):
         self._first_ask_time = None
         self._first_ask = None
 
-    # FixMe: Fix the mapping (generic or fluid mix) and how to handle _mdot_feedin_kg_per_s
     @property
     def _t_feed_in_c(self):
+        """Primary feed temperature: the FluidMix stream's, else the t_feed_in_c input (GenericMapping)."""
         if not np.isnan(self.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY]):
             return self.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY]
         else:
