@@ -7,6 +7,7 @@ from typing import List
 import numpy as np
 
 from pandaprosumer.controller.mapped import MappedController
+from pandaprosumer.mapping.generic import reset_generic_mapping_contributions
 from .combining_rule import CombiningRules
 from .rule import Rule
 
@@ -92,6 +93,7 @@ class Supervisor(MappedController):
 
         self.applied = True
         self.inputs = np.full([self._nb_elements, len(self.input_columns)], np.nan)
+        reset_generic_mapping_contributions(self)
 
     def finalize_control(self, container):
         """
