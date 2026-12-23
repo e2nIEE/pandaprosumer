@@ -3,6 +3,14 @@ import numpy as np
 from .base import BaseMapping
 
 
+_CONTRIBUTIONS_ATTR = "_generic_mapping_contribs"
+
+
+def reset_generic_mapping_contributions(responder_controller):
+    """Forget the contributions the GenericMappings stored on a responder that has just reset its inputs."""
+    responder_controller.__dict__.pop(_CONTRIBUTIONS_ATTR, None)
+
+
 def _apply_mapping(mapping, initiator_controller, responder_controller, initiator_column, responder_column,
                    conversion_function, sign):
     """
@@ -11,18 +19,22 @@ def _apply_mapping(mapping, initiator_controller, responder_controller, initiato
     Idempotent across reapply re-fires: each mapping's last contribution is stored on the responder, stamped with the
     time step, and replaced on a re-fire within the same step; distinct mappings still sum. Across time steps the value
     accumulates onto the responder input as before (a responder such as the Supervisor resets it in control_step).
+    An input reset to NaN holds no earlier contribution, and a responder that resets its inputs forgets the stored
+    ones (:func:`reset_generic_mapping_contributions`).
     """
     init_col_idx = initiator_controller.result_columns.index(initiator_column)  # ToDo: add detailed error if IndexError
     resp_col_idx = responder_controller.input_columns.index(responder_column)
     initiator_result = initiator_controller.step_results[:, init_col_idx]
     mapped_value = sign * conversion_function(initiator_result)
-    book = responder_controller.__dict__.setdefault("_generic_mapping_contribs", {})
+    book = responder_controller.__dict__.setdefault(_CONTRIBUTIONS_ATTR, {})
     key = (id(mapping), responder_column)
     now = getattr(initiator_controller, "time", None)
     stamp, previous_contrib = book.get(key, (None, 0.))
     if stamp is None or now is None or stamp != now:
         previous_contrib = 0.
-    previous_value = np.nan_to_num(responder_controller.inputs[:, resp_col_idx], nan=0.)
+    current_value = responder_controller.inputs[:, resp_col_idx]
+    previous_contrib = np.where(np.isnan(current_value), 0., previous_contrib)
+    previous_value = np.nan_to_num(current_value, nan=0.)
     responder_controller.inputs[:, resp_col_idx] = previous_value - previous_contrib + mapped_value
     book[key] = (now, mapped_value)
 

@@ -92,3 +92,39 @@ def test_new_time_step_accumulates_onto_inputs():
     initiator.step_results[0, 0] = 5.0
     mapping.map(initiator, responder)
     assert responder.inputs[0, 0] == 35.0
+
+
+def test_refire_after_responder_reset_in_same_step():
+    """A responder that consumed and reset its inputs within the step (Supervisor) holds no earlier
+    contribution: a re-fire writes its new value, not new minus old."""
+    container = create_empty_prosumer_container()
+    initiator, responder, mapping = _make(container)
+
+    initiator.step_results[0, 0] = 1000.0
+    mapping.map(initiator, responder)
+    responder.inputs[:] = np.nan  # the responder ran and reset its inputs
+
+    initiator.step_results[0, 0] = 900.0
+    mapping.map(initiator, responder)
+    assert responder.inputs[0, 0] == 900.0
+
+
+def test_supervisor_reset_forgets_contributions():
+    """After the Supervisor resets its inputs, another mapping may write first: a re-fire still only replaces
+    what it wrote since the reset."""
+    from pandaprosumer.mapping.generic import reset_generic_mapping_contributions
+
+    container = create_empty_prosumer_container()
+    init_a, responder, map_a = _make(container)
+    init_b, _, map_b = _make(container, initiator_id=2, responder=responder)
+
+    init_a.step_results[0, 0] = 1000.0
+    map_a.map(init_a, responder)
+    responder.inputs[:] = np.nan
+    reset_generic_mapping_contributions(responder)
+
+    init_b.step_results[0, 0] = 200.0
+    map_b.map(init_b, responder)
+    init_a.step_results[0, 0] = 900.0
+    map_a.map(init_a, responder)
+    assert responder.inputs[0, 0] == 1100.0
