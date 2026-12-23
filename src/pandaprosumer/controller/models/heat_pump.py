@@ -4,12 +4,18 @@ Module containing the HeatPumpController class.
 
 import numpy as np
 from math import log
+from warnings import warn
 
 from pandapipes import call_lib
 
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
 from pandaprosumer.constants import CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C
 from pandaprosumer.controller.base import BasicProsumerController
+from pandaprosumer.controller.power_cap import _capped, _setpoint
+
+
+class ShadowedInputWarning(UserWarning):
+    """A heat pump's evaporator receives both a fluid and a mapped ``t_evap_in_c``: the fluid wins."""
 
 
 class HeatPumpController(BasicProsumerController):
@@ -52,6 +58,8 @@ class HeatPumpController(BasicProsumerController):
         
         # Store the previous compressor power for applying ramp up / ramp down speed constraints
         self.p_comp_previous_kw = np.nan
+        # Whether the ShadowedInputWarning was already emitted (once per controller, not once per step)
+        self._warned_shadowed_t_evap_in = False
 
     @property
     def _t_evap_in_c(self):
@@ -59,6 +67,26 @@ class HeatPumpController(BasicProsumerController):
             return self.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY]
         else:
             return self._get_input("t_evap_in_c")
+
+    def _warn_if_t_evap_in_shadowed(self):
+        """
+        Warn (once) when both the evaporator fluid and the mapped ``t_evap_in_c`` input are set: the
+        fluid's temperature wins and the mapped value is ignored. A ``t_evap_in_c`` given as a static
+        element parameter is not reported - it is a default, not a conflicting mapping.
+        """
+        if self._warned_shadowed_t_evap_in:
+            return
+        t_fluid_c = self.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY]
+        t_mapped_c = self._get_input("t_evap_in_c")
+        if np.isnan(t_fluid_c) or np.isnan(t_mapped_c):
+            return
+        self._warned_shadowed_t_evap_in = True
+        warn(
+            (f"{self.name_class()} '{self.name}' at timestep {self.time}: t_evap_in_c is ignored, the evaporator "
+             f"fluid ({t_fluid_c:.2f} C) takes precedence over the mapped value ({t_mapped_c:.2f} C)."),
+            ShadowedInputWarning,
+            stacklevel=2,
+        )
 
     @property
     def _mdot_evap_in_kg_per_s(self):
@@ -167,6 +195,33 @@ class HeatPumpController(BasicProsumerController):
                 mdot_cond_kg_per_s, t_cond_in_c, t_cond_out_c,
                 mdot_evap_kg_per_s, t_evap_in_c, t_evap_out_c)
 
+    def _cop_mode(self, prosumer):
+        """
+        The COP calculation mode: 'lorenz' when the parameter is unset (None, NaN or empty), else
+        'carnot' or 'lorenz' (case insensitive).
+        """
+        mode = self._get_element_param(prosumer, 'mode')
+        if mode is None or (isinstance(mode, float) and np.isnan(mode)) or str(mode).strip() == '':
+            return 'lorenz'
+        mode = str(mode).strip().lower()
+        if mode not in ('carnot', 'lorenz'):
+            raise ValueError(f"Heat pump '{self.name}': unknown COP mode '{mode}', expected 'carnot' or 'lorenz'")
+        return mode
+
+    @staticmethod
+    def _cop_hp(cop_mode, carnot_efficiency, pinch_c, t_cond_in_c, t_cond_out_c, t_evap_in_c, t_evap_out_c):
+        """
+        COP of the heat pump for streams with a temperature lift. 'carnot' only sees the condenser outlet
+        temperature (plus the pinch); 'lorenz' uses the log-mean temperatures of the condenser and evaporator
+        streams, so a colder return raises the COP.
+        """
+        if cop_mode == 'carnot':
+            return carnot_efficiency * (t_cond_out_c + pinch_c + CELSIUS_TO_K) / (t_cond_out_c - t_evap_in_c)
+        # Log-mean temperatures in K (the difference is the same in C and K)
+        mean_th_k = (t_cond_out_c - t_cond_in_c) / log((t_cond_out_c + CELSIUS_TO_K) / (t_cond_in_c + CELSIUS_TO_K))
+        mean_tc_k = (t_evap_in_c - t_evap_out_c) / log((t_evap_in_c + CELSIUS_TO_K) / (t_evap_out_c + CELSIUS_TO_K))
+        return carnot_efficiency * mean_th_k / (mean_th_k - mean_tc_k)
+
     def _calculate_heat_pump(self, prosumer, mdot_cond_kg_per_s, t_cond_out_c, t_cond_in_c, t_evap_in_c, pinch_c):
         """
         Main method for Heat Pump physical calculation during one time step
@@ -188,7 +243,17 @@ class HeatPumpController(BasicProsumerController):
         # - t_evap_in_c <= t_evap_out_c: no heat extracted on the evaporator side
         # - t_cond_out_c <= t_evap_in_c: would imply negative Carnot COP (denominator
         #   of (t_cond_out_c + pinch_c + CELSIUS_TO_K) / (t_cond_out_c - t_evap_in_c) <= 0)
-        if t_cond_out_c <= t_cond_in_c or t_evap_in_c <= t_evap_out_c or t_cond_out_c <= t_evap_in_c:
+        # - in 'lorenz' mode, a condenser log-mean temperature at or below the evaporator's: would
+        #   imply a negative Lorenz COP, although the outlet may still be above the source
+        #   (e.g. a 40 -> 80 °C stream heated from a 77 °C source)
+        cop_mode = self._cop_mode(prosumer)
+        no_lift = t_cond_out_c <= t_cond_in_c or t_evap_in_c <= t_evap_out_c or t_cond_out_c <= t_evap_in_c
+        if not no_lift and cop_mode == 'lorenz':
+            # Log-mean temperatures in K (the difference is the same in C and K)
+            mean_th_k = (t_cond_out_c - t_cond_in_c) / log((t_cond_out_c + CELSIUS_TO_K) / (t_cond_in_c + CELSIUS_TO_K))
+            mean_tc_k = (t_evap_in_c - t_evap_out_c) / log((t_evap_in_c + CELSIUS_TO_K) / (t_evap_out_c + CELSIUS_TO_K))
+            no_lift = mean_th_k <= mean_tc_k
+        if no_lift:
             # If there is no demand on the condenser, the Heat Pump is not running
             # We have to take into account ramp down constraints here
             max_ramp_down_kw_per_s = self._get_element_param(prosumer, 'max_ramp_down_kw_per_s')
@@ -210,31 +275,11 @@ class HeatPumpController(BasicProsumerController):
                     mdot_cond_kg_per_s, t_cond_in_c, t_cond_in_c,
                     0, t_evap_in_c, t_evap_in_c)
 
-        # 3. Calculate carnot cop
-        # FixMe: Why using the condenser output temperature ?
-        cop_carnot = (t_cond_out_c + pinch_c + CELSIUS_TO_K) / (t_cond_out_c - t_evap_in_c)
-
-        # 4. Calculate cop of heat pump
-        cop_hp = carnot_efficiency * cop_carnot
-
-        # 5. Calculate the compressor power power_comp
+        # 3.-5. COP and compressor power. 'lorenz' (the default) uses the log-mean temperatures of the
+        # condenser and evaporator streams, so a colder return raises the COP; 'carnot' only sees the
+        # condenser outlet temperature
+        cop_hp = self._cop_hp(cop_mode, carnot_efficiency, pinch_c, t_cond_in_c, t_cond_out_c, t_evap_in_c, t_evap_out_c)
         p_comp_kw = q_cond_kw / cop_hp
-        
-        # Check COP calculation mode
-        mode = self._get_element_param(prosumer, 'mode')
-        if mode:
-            mode = str(mode).lower()  # Make case insensitive
-            if mode == 'lorenz':
-                # Calculate Lorenz cop
-                mean_th_c = (t_cond_out_c - t_cond_in_c) / log((t_cond_out_c + CELSIUS_TO_K) / (t_cond_in_c + CELSIUS_TO_K))
-                mean_tc_c = (t_evap_in_c - t_evap_out_c) / log((t_evap_in_c + CELSIUS_TO_K) / (t_evap_out_c + CELSIUS_TO_K))
-                cop_lorenz = mean_th_c / (mean_th_c - mean_tc_c)
-                # Calculate cop of heat pump with Lorenz
-                cop_hp_lz = carnot_efficiency * cop_lorenz
-                p_comp_lz_kw = q_cond_kw / cop_hp_lz
-                # Use Lorenz compressor power
-                p_comp_kw = p_comp_lz_kw
-            # else: default 'carnot' mode already calculated above
 
         # 6. Calculate power of evaporator Q_evap
         q_evap_kw = q_cond_kw - p_comp_kw
@@ -288,9 +333,8 @@ class HeatPumpController(BasicProsumerController):
                                                                                             pinch_c)
                 
 
-        max_p_comp_kw = self._get_element_param(prosumer, 'max_p_comp_kw')
-        if np.isnan(max_p_comp_kw):
-            max_p_comp_kw = None
+        max_p_comp_kw = _capped(self._get_element_param(prosumer, 'max_p_comp_kw'),
+                                _setpoint(self, 'max_p_comp_kw_setpoint'))
         if max_p_comp_kw is not None and p_comp_kw > max_p_comp_kw + 1e-3:
             # If the compressor power is too high, consider that only the condenser mass flow will be affected
             # (not the temperatures) and recalculate everything
@@ -370,9 +414,9 @@ class HeatPumpController(BasicProsumerController):
 
         q_evap_kw = mdot_evap_kg_per_s * cp_evap_kj_per_kgk * (t_evap_in_c - t_evap_out_c)
 
-        # FixMe: Is it okay to use the condenser input temperature ?
-        cop_carnot = (t_cond_out_c + pinch_c + CELSIUS_TO_K) / (t_cond_out_c - t_evap_in_c)
-        cop_hp = carnot_efficiency * cop_carnot
+        # Same COP mode as the forward calculation, at the same temperatures
+        cop_hp = self._cop_hp(self._cop_mode(prosumer), carnot_efficiency, pinch_c,
+                              t_cond_in_c, t_cond_out_c, t_evap_in_c, t_evap_out_c)
 
         # Enforce max_cop here too: q_evap is fixed, so p_comp (and q_cond) rise.
         max_cop = self._get_element_param(prosumer, 'max_cop')
@@ -436,6 +480,7 @@ class HeatPumpController(BasicProsumerController):
         assert not np.isnan(t_cond_out_required_c), f"Heat Pump {self.name} t_cond_out_required_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
         assert not np.isnan(t_cond_in_required_c), f"Heat Pump {self.name} t_cond_in_required_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
         assert not np.isnan(self._t_evap_in_c), f"Heat Pump {self.name} t_evap_in_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
+        self._warn_if_t_evap_in_shadowed()
         assert t_cond_out_required_c >= t_cond_in_required_c, f"Heat Pump {self.name} t_cond_out_required_c < t_cond_in_required_c for timestep {self.time} in prosumer {prosumer.name}"
         assert mdot_cond_required_kg_per_s >= 0, f"Heat Pump {self.name} mdot_cond_kg_per_s is negative ({mdot_cond_required_kg_per_s}) for timestep {self.time} in prosumer {prosumer.name}"
 

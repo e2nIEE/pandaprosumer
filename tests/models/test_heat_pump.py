@@ -1,11 +1,15 @@
+import warnings
 import pytest
 import numpy as np
 from pandaprosumer import create_empty_prosumer_container, create_period, create_heat_pump, create_controlled_heat_pump
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
+from pandaprosumer.controller.models.heat_pump import ShadowedInputWarning
 
 
 def _default_argument():
-    return {'max_p_comp_kw': 500,
+    # The expected values below were computed with the Carnot COP
+    return {'mode': 'carnot',
+            'max_p_comp_kw': 500,
             'min_p_comp_kw': .01,
             'max_t_cond_out_c': 100,
             'max_cop': 10,
@@ -41,7 +45,7 @@ class TestHeatPump:
                             "max_t_cond_out_c", "max_cop", "cond_fluid", "evap_fluid", "mode",
                             "in_service", "overflow_strategy"]
         expected_values = [None, 15., .5, np.nan, 5, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan,
-                           'water', 'water', 'carnot', True, 'dump_proportional']
+                           'water', 'water', 'lorenz', True, 'dump_proportional']
 
         assert sorted(prosumer.heat_pump.columns) == sorted(expected_columns)
 
@@ -76,7 +80,7 @@ class TestHeatPump:
                             "max_p_comp_kw", "min_p_comp_kw", "max_ramp_up_kw_per_s", "max_ramp_down_kw_per_s",
                             "max_t_cond_out_c", "max_cop", "cond_fluid", "evap_fluid", "mode",
                             "in_service", "overflow_strategy", "custom"]
-        expected_values = ['foo', 15., .5, 5., 10., 300, 10, .02, .03, 80, 5, 'water', 'air', 'carnot',
+        expected_values = ['foo', 15., .5, 5., 10., 300, 10, .02, .03, 80, 5, 'water', 'air', 'lorenz',
                            False, 'dump_proportional', 'test']
         assert sorted(prosumer.heat_pump.columns) == sorted(expected_columns)
         assert prosumer.heat_pump.iloc[0].values == pytest.approx(expected_values)
@@ -101,7 +105,8 @@ class TestHeatPump:
         hp_controller_idx = create_controlled_heat_pump(prosumer, order=0, period=_default_period(prosumer), **_default_argument())
         hp_controller = prosumer.controller.iloc[hp_controller_idx].object
 
-        input_columns_expected = ["t_evap_in_c"]
+        input_columns_expected = ["t_evap_in_c", "max_p_comp_kw_setpoint"]
+        assert hp_controller.input_columns == input_columns_expected
 
     def test_controller_mode_lorenz(self):
         """
@@ -306,7 +311,7 @@ class TestHeatPump:
         Test the Heat Pump controller with a demand out of working range
         Check that the mass flow and temperature of the fluid dispatched to the demand is at the limit
         """
-        params = {'carnot_efficiency': 0.5,
+        params = {'mode': 'carnot', 'carnot_efficiency': 0.5,
                   'pinch_c': 0,
                   'delta_t_evap_c': 15,
                   'max_p_comp_kw': 500,
@@ -332,7 +337,7 @@ class TestHeatPump:
         Test the Heat Pump controller with 3 demands out of working range
         Test the merit order dispatch logic
         """
-        params = {'carnot_efficiency': 0.5,
+        params = {'mode': 'carnot', 'carnot_efficiency': 0.5,
                   'pinch_c': 0,
                   'delta_t_evap_c': 15,
                   'max_p_comp_kw': 500,
@@ -503,6 +508,33 @@ class TestHeatPump:
         assert res["mdot_evap_kg_per_s"] == 0
         assert res["t_evap_out_c"] == pytest.approx(20)
 
+    @pytest.mark.parametrize("mode", ["lorenz", "carnot"])
+    def test_controller_run_control_reverse_path_keeps_cop_mode(self, mode):
+        """
+        A fixed evaporator flow short of the one the heat pump needs (reverse path) gives the COP of the
+        same mode as the forward path, for the same temperatures.
+        """
+        def run(mdot_evap_kg_per_s):
+            prosumer = create_empty_prosumer_container()
+            params = dict(_default_argument(), max_cop=np.nan, mode=mode)
+            hp_controller_idx = create_controlled_heat_pump(prosumer, order=0, period=_default_period(prosumer),
+                                                            **params)
+            hp_controller = prosumer.controller.iloc[hp_controller_idx].object
+            hp_controller.inputs = np.array([[30]])
+            hp_controller.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY] = 30
+            hp_controller.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY] = mdot_evap_kg_per_s
+            hp_controller.t_m_to_deliver = lambda x: (70, 40, [5])
+            hp_controller.time_step(prosumer, "2020-01-01 00:00:00")
+            hp_controller.control_step(prosumer)
+            return dict(zip(hp_controller.result_columns, hp_controller.step_results[0]))
+
+        forward = run(1000.)
+        reverse = run(.5)
+        assert reverse["mdot_evap_kg_per_s"] == pytest.approx(.5)
+        assert reverse["q_cond_kw"] < forward["q_cond_kw"]
+        assert reverse["cop"] == pytest.approx(forward["cop"], rel=1e-9)
+        assert reverse["q_cond_kw"] == pytest.approx(reverse["p_comp_kw"] * reverse["cop"], rel=1e-9)
+
     def test_controller_run_control_demand_lower_mass_flow(self):
         """
         Test the Heat Pump controller with a demand
@@ -530,7 +562,7 @@ class TestHeatPump:
         max_ramp_up_kw_per_s = 50
         max_ramp_down_kw_per_s = 60
         resol_s = 1
-        params = {'carnot_efficiency': 0.5,
+        params = {'mode': 'carnot', 'carnot_efficiency': 0.5,
                   'pinch_c': 0,
                   'delta_t_evap_c': 15,
                   'max_p_comp_kw': 500,
@@ -652,7 +684,8 @@ class TestHeatPump:
 
     def test_controller_cop_calculation(self):
         """Test that COP is calculated correctly under different conditions"""
-        params = {'max_p_comp_kw': 500,
+        params = {'mode': 'carnot',
+                  'max_p_comp_kw': 500,
                   'min_p_comp_kw': 0.01,
                   'max_t_cond_out_c': 100,
                   'max_cop': 8,  # Set a reasonable max COP
@@ -683,7 +716,7 @@ class TestHeatPump:
         
         # Test in Lorenz mode
         hp_controller = prosumer.controller.iloc[hp_controller_index].object
-        prosumer.heat_pump.iloc[0].mode = 'lorenz'
+        prosumer.heat_pump.loc[prosumer.heat_pump.index[0], 'mode'] = 'lorenz'
         
         hp_controller.control_step(prosumer)
         
@@ -692,8 +725,8 @@ class TestHeatPump:
         p_comp_kw_lorenz = result_lorenz[1]
         cop_lorenz = q_cond_kw_lorenz / p_comp_kw_lorenz if p_comp_kw_lorenz > 1e-3 else float('inf')
         
-        # Lorenz COP should be lower than Carnot for same conditions
-        assert cop_lorenz <= cop_carnot, f"Lorenz COP {cop_lorenz} should be ≤ Carnot COP {cop_carnot}"
+        # Lorenz sees the log-mean condenser temperature, below the 80 °C outlet Carnot uses: higher COP
+        assert cop_lorenz > cop_carnot, f"Lorenz COP {cop_lorenz} should be > Carnot COP {cop_carnot}"
         assert 2 <= cop_lorenz <= params['max_cop'], f"Lorenz COP {cop_lorenz} should be in reasonable range"
 
     def test_energy_balance(self):
@@ -792,7 +825,7 @@ class TestHeatPump:
         hp_controller = prosumer.controller.iloc[hp_controller_index].object
         
         # Set the mode
-        prosumer.heat_pump.iloc[0].mode = mode
+        prosumer.heat_pump.loc[prosumer.heat_pump.index[0], 'mode'] = mode
         
         # Test conditions
         t_cond_out_c, t_evap_in_c = 80, 20
@@ -903,3 +936,132 @@ class TestHeatPump:
                     f"({t_cond_out_c}°C, {t_evap_in_c}°C)"
                 )
         
+
+@pytest.mark.parametrize("setpoint, expected_p_comp_kw", [(np.nan, 500.), (-1, 500.), (200, 200.)])
+def test_controller_max_p_comp_kw_setpoint_caps_the_compressor(setpoint, expected_p_comp_kw):
+    """A mapped ``max_p_comp_kw_setpoint`` lowers the compressor power for the step; negative or NaN = no cap."""
+    params = {'carnot_efficiency': 0.5, 'pinch_c': 0, 'delta_t_evap_c': 15, 'max_p_comp_kw': 500,
+              'min_p_comp_kw': .01, 'max_t_cond_out_c': 100, 'max_cop': 10}
+    prosumer = create_empty_prosumer_container()
+    idx = create_controlled_heat_pump(prosumer, order=0, period=_default_period(prosumer), **params)
+    controller = prosumer.controller.iloc[idx].object
+    controller.inputs = np.array([[20, setpoint]])
+    controller.t_m_to_deliver = lambda x: (80, 30, [10])
+    controller.time_step(prosumer, "2020-01-01 00:00:00")
+    controller.control_step(prosumer)
+    assert controller.step_results[0][1] == pytest.approx(expected_p_comp_kw, rel=1e-3)
+
+
+class TestHeatPumpShadowedEvapInput:
+    """
+    A fluid on the evaporator shadows a mapped t_evap_in_c: warn once per controller.
+    """
+
+    @staticmethod
+    def _controller(t_mapped_c, t_fluid_c, mdot_fluid_kg_per_s=np.nan, **params):
+        prosumer = create_empty_prosumer_container()
+        hp_controller_idx = create_controlled_heat_pump(prosumer, order=0, period=_default_period(prosumer),
+                                                        **{**_default_argument(), **params})
+        hp_controller = prosumer.controller.iloc[hp_controller_idx].object
+        hp_controller.inputs = np.array([[t_mapped_c]])
+        hp_controller.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY] = t_fluid_c
+        hp_controller.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY] = mdot_fluid_kg_per_s
+        hp_controller.t_m_to_deliver = lambda x: (80, 30, [2])
+        return prosumer, hp_controller
+
+    @staticmethod
+    def _run(prosumer, hp_controller):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            hp_controller.time_step(prosumer, "2020-01-01 00:00:00")
+            hp_controller.control_step(prosumer)
+        return [w for w in caught if issubclass(w.category, ShadowedInputWarning)]
+
+    def test_warns_when_fluid_and_mapped_temperature_both_set(self):
+        prosumer, hp_controller = self._controller(t_mapped_c=5, t_fluid_c=20)
+        shadowed = self._run(prosumer, hp_controller)
+        assert len(shadowed) == 1
+        assert "t_evap_in_c is ignored" in str(shadowed[0].message)
+        # The fluid's temperature is the one used (index 8 = t_evap_in_c of the step results)
+        assert hp_controller.step_results[0][8] == pytest.approx(20.)
+
+    def test_warns_only_once_per_controller(self):
+        prosumer, hp_controller = self._controller(t_mapped_c=5, t_fluid_c=20)
+        assert len(self._run(prosumer, hp_controller)) == 1
+        hp_controller.inputs = np.array([[5]])
+        hp_controller.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY] = 20
+        assert self._run(prosumer, hp_controller) == []
+
+    def test_no_warning_with_mapped_temperature_only(self):
+        prosumer, hp_controller = self._controller(t_mapped_c=20, t_fluid_c=np.nan)
+        assert self._run(prosumer, hp_controller) == []
+
+    def test_no_warning_with_fluid_only(self):
+        prosumer, hp_controller = self._controller(t_mapped_c=np.nan, t_fluid_c=20)
+        assert self._run(prosumer, hp_controller) == []
+
+    def test_no_warning_for_static_parameter_default(self):
+        prosumer, hp_controller = self._controller(t_mapped_c=np.nan, t_fluid_c=20, t_evap_in_c=5)
+        assert self._run(prosumer, hp_controller) == []
+
+
+def _cop_for_return(mode, t_return_c):
+    """COP of one step delivering 1 kg/s at 80 °C from a 20 °C source, for the given return and COP mode."""
+    prosumer = create_empty_prosumer_container()
+    hp_idx = create_controlled_heat_pump(prosumer, order=0, period=_default_period(prosumer),
+                                         max_p_comp_kw=500, min_p_comp_kw=.01, max_t_cond_out_c=100,
+                                         pinch_c=0)
+    prosumer.heat_pump.loc[prosumer.heat_pump.index[0], 'mode'] = mode
+    hp_controller = prosumer.controller.iloc[hp_idx].object
+    hp_controller.inputs = np.array([[20]])
+    hp_controller.t_m_to_deliver = lambda x: (80, t_return_c, [1])
+    hp_controller.time_step(prosumer, "2020-01-01 00:00:00")
+    hp_controller.control_step(prosumer)
+    return hp_controller.step_results[0][3]
+
+
+@pytest.mark.parametrize("mode, colder_return_raises_cop",
+                         [(None, True), (np.nan, True), ('', True), ('lorenz', True), ('LORENZ', True),
+                          ('carnot', False)])
+def test_cop_mode_and_return_temperature(mode, colder_return_raises_cop):
+    """Lorenz (the default) sees the condenser inlet, so a colder return raises the COP; Carnot ignores it."""
+    if colder_return_raises_cop:
+        assert _cop_for_return(mode, 50) > _cop_for_return(mode, 70)
+    else:
+        assert _cop_for_return(mode, 50) == pytest.approx(_cop_for_return(mode, 70))
+
+
+def test_unknown_cop_mode_is_rejected():
+    prosumer = create_empty_prosumer_container()
+    hp_idx = create_controlled_heat_pump(prosumer, order=0, period=_default_period(prosumer),
+                                         max_p_comp_kw=500, mode='rankine')
+    hp_controller = prosumer.controller.iloc[hp_idx].object
+    hp_controller.inputs = np.array([[20]])
+    hp_controller.t_m_to_deliver = lambda x: (80, 50, [1])
+    hp_controller.time_step(prosumer, "2020-01-01 00:00:00")
+    with pytest.raises(ValueError, match="unknown COP mode"):
+        hp_controller.control_step(prosumer)
+
+
+@pytest.mark.parametrize("mode", ['lorenz', 'carnot'])
+def test_no_temperature_lift_turns_the_heat_pump_off(mode):
+    """
+    A 77 °C source for a 40 -> 80 °C condenser stream: the outlet is above the source, but the
+    condenser's log-mean temperature (~59 °C) is below the evaporator's (77 -> 67 °C, ~72 °C), so
+    there is no lift for the Lorenz COP: the heat pump is off instead of failing on a negative
+    COP. Carnot only sees the outlet, so it still runs.
+    """
+    prosumer = create_empty_prosumer_container()
+    hp_idx = create_controlled_heat_pump(prosumer, order=0, period=_default_period(prosumer),
+                                         **{**_default_argument(), 'mode': mode})
+    hp_controller = prosumer.controller.iloc[hp_idx].object
+    hp_controller.inputs = np.array([[77]])
+    hp_controller.t_m_to_deliver = lambda x: (80, 40, [2])
+    hp_controller.time_step(prosumer, "2020-01-01 00:00:00")
+    hp_controller.control_step(prosumer)
+
+    q_cond_kw, p_comp_kw, _, cop = hp_controller.step_results[0][:4]
+    if mode == 'lorenz':
+        assert (q_cond_kw, p_comp_kw) == (0, 0)
+    else:
+        assert q_cond_kw > 0 and cop > 0
