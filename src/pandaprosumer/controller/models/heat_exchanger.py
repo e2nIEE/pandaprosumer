@@ -553,7 +553,7 @@ class HeatExchangerController(BasicProsumerController):
             self.mdot_previous_1_kg_per_s = np.nan
         else:
             # Else, reapply the upstream controllers with the new temperature so no energy appears or disappears
-            # FixMe: Should not do that if the initiators is not on the same level
+            # (only the initiators on the same level are rerun: an earlier level has finished already)
             self._unapply_initiators(prosumer)
             self.t_previous_1_out_c = t_1_out_c
             self.t_previous_1_in_c = t_1_in_c

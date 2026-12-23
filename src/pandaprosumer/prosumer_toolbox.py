@@ -95,7 +95,12 @@ def aggregate_time_series(prosumer, res, obj, del_input=True, assigned_object_na
 
 
 def check_data_frame(df, df_element_column, df_element_index, assignee_element, assignee_index):
-    # TODO: Needs to be checked again!
+    """
+    Rows of ``df`` whose ``df_element_column`` is ``assignee_element`` and whose ``df_element_index`` is one of
+    ``assignee_index``.
+
+    :return: A Tuple (index labels of these rows in ``df``, position of their element index in ``assignee_index``)
+    """
     pos_ele = np.where(assignee_element == df[df_element_column].values[:, np.newaxis])[0]
     rel_idx = df[df_element_index].values[pos_ele]
     rel_df_idx = df[df_element_index].index.values[pos_ele]
