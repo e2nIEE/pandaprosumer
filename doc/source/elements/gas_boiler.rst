@@ -107,8 +107,9 @@ The gas boiler model calculate the thermal power produced of the boiler and the 
 
 
 If the power consumption is higher than the maximum power of the boiler, the power
-consumption is set to the maximum power, and the actual output temperature  :math:`T_\text{feed}` that can
-be reached is calculated based on the maximum power.
+consumption is set to the maximum power, and the boiler keeps the requested output temperature
+:math:`T_\text{feed}` but delivers the smaller mass flow that power can heat. The return its responders then
+give back for that flow is solved by the return temperature solver.
 For a gas boiler, the maximum power is defined as the maximum thermal power output, representing the highest amount of heat energy the boiler can produce.
 
 .. _gas_boiler_min_on_off_time:

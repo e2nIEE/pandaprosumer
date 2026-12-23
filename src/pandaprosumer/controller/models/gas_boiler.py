@@ -5,8 +5,9 @@ Module containing the GasBoilerController class.
 import numpy as np
 
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
-from pandaprosumer.constants import CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C, MAX_RERUN
+from pandaprosumer.constants import CELSIUS_TO_K, MAX_RERUN
 from pandaprosumer.controller.base import BasicProsumerController, clamp_temperature_noise
+from pandaprosumer.controller.return_temperature import ReturnTemperatureSolver
 from pandaprosumer.controller.min_on_off_time import MinOnOffTimeMixin
 
 
@@ -14,7 +15,7 @@ def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_k
                                efficiency_percent, max_q_kw, min_q_kw, q_previous_kw, delta_t_previous_c,
                                max_ramp_up_kw_per_s, max_ramp_down_kw_per_s, time_step_s, allow_stop, max_t_out_c=None):
         # FixMe: q_fluid_kw reaches zero only if the max_ramp_down allows it
-        # FixMe: It doesn't prevent fast turn on / turn off of the boiler
+        # Fast turn on / turn off is prevented by min_on_time_s / min_off_time_s (MinOnOffTimeMixin)
         
         # Calculate the demand heating power
         q_fluid_kw = mdot_kg_per_s * cp_fluid_kj_per_kgk * (t_out_c - t_in_c)
@@ -81,8 +82,7 @@ def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_k
             # If the thermal power is too high, recalculate the output mass flow rate
             q_fluid_kw = max_q_kw
             mdot_fuel_kg_per_s = q_fluid_kw / (efficiency_percent / 100) / heating_value_kj_per_kg
-            # FixMe: Should update the output temperature or the mass flow rate ?
-            # t_out_c = t_in_c + q_fluid_kw / (mdot_kg_per_s * cp_fluid_kj_per_kgk)
+            # Keep the requested outlet, deliver less flow: the return of the responders is solved by ReturnTemperatureSolver
             mdot_kg_per_s = q_fluid_kw / (cp_fluid_kj_per_kgk * (t_out_c - t_in_c))
         
         # Apply maximum temperature constraint after all other calculations by keeping power constant
@@ -248,6 +248,7 @@ class GasBoilerController(MinOnOffTimeMixin, BasicProsumerController):
         # A boiler that has not been stopped for min_off_time_s yet stays off, whatever the demand
         start_locked = self._is_start_locked(prosumer)
 
+        return_solver = ReturnTemperatureSolver()
         rerun = True
         nb_runs = 0
         while rerun:
@@ -279,20 +280,12 @@ class GasBoilerController(MinOnOffTimeMixin, BasicProsumerController):
             )
 
             rerun = False
-            if len(self._get_mapped_responders(prosumer)) > 1 and mdot_delivered_kg_per_s < mdot_required_kg_per_s:
-                # If the gas boiler is not able to deliver the required mass flow,
-                # recalculate the input temperature, considering that all the downstream elements will be
-                # still return the same temperature, even if the mass flow delivered to them by the Boiler is lower
-                t_return_tab_c = self.get_treturn_tab_c(prosumer)
-                if abs(mdot_delivered_kg_per_s) > 1e-8:
-                    t_in_new_c = np.sum(result_mdot_tab_kg_per_s * t_return_tab_c) / mdot_delivered_kg_per_s
-                else:
-                    t_in_new_c = t_in_required_c
-                if abs(t_in_new_c - t_in_required_c) > TEMPERATURE_CONVERGENCE_THRESHOLD_C:
-                    # If this recalculation changes the input temperature, rerun the calculation
-                    # with the new temperature
-                    t_in_required_c = t_in_new_c
-                    rerun = True
+            t_in_next_c = self._next_return_c(prosumer, return_solver,
+                                              mdot_delivered_kg_per_s < mdot_required_kg_per_s,
+                                              result_mdot_tab_kg_per_s, t_in_required_c)
+            if t_in_next_c is not None:
+                t_in_required_c = t_in_next_c
+                rerun = True
 
         # After merit-order capping, ensure mass and energy balance at the interface:
         # use the actually delivered mass flow (sum of responder flows) and, if necessary,

@@ -367,7 +367,7 @@ class MappedController(Controller):
     @staticmethod
     def _controller_level(container, controller):
         """
-        Returns the level of a controller in the controller table of a container.
+        Returns the level of a controller in the controller table of a container (an int, or a list of levels).
         The row is found by identity: ``==`` would match a distinct controller with the same parameters.
 
         :param container: The container object
@@ -385,11 +385,20 @@ class MappedController(Controller):
         :return: List of mapped initiators
         """
         list_initiators = self._get_mapped_initiators(container, remove_duplicate)
-        self_level = self._controller_level(container, self)
+        return [initiator for initiator in list_initiators if self._on_same_level(container, initiator)]
 
-        list_initiators = [initiator for initiator in list_initiators if self._controller_level(container, initiator) == self_level]
+    @staticmethod
+    def _levels_overlap(level_a, level_b):
+        """
+        True if two controller levels share a value. A level is an int or, without check_order, a list of levels.
+        """
+        return bool(set(np.atleast_1d(level_a).tolist()) & set(np.atleast_1d(level_b).tolist()))
 
-        return list_initiators
+    def _on_same_level(self, container, other):
+        """
+        True if the controller ``other`` runs on (one of) the level(s) of this controller.
+        """
+        return self._levels_overlap(self._controller_level(container, self), self._controller_level(container, other))
 
     def _unapply_initiators(self, container):
         """
@@ -399,15 +408,11 @@ class MappedController(Controller):
         """
         # Recursive unapply all the controllers for which this controller is the responder at the same level
         # so they will be re-executed
-        # FixMe: level can be an array, use 'in' instead
         for initiator in self._get_mapped_initiators(container):
-            initiator_level = self._controller_level(container, initiator)
-            self_level = self._controller_level(container, self)
-            if initiator_level == self_level and initiator.applied:
+            if self._on_same_level(container, initiator) and initiator.applied:
                 initiator.applied = False
                 for initiator_initiator in initiator._get_mapped_initiators(container):
-                    initiator_initiator_level = self._controller_level(container, initiator_initiator)
-                    if initiator_initiator_level == initiator_level:
+                    if initiator._on_same_level(container, initiator_initiator):
                         initiator.input_mass_flow_with_temp = {FluidMixMapping.TEMPERATURE_KEY: np.nan,
                                                                FluidMixMapping.MASS_FLOW_KEY: np.nan}
                 initiator._unapply_initiators(container)
@@ -422,9 +427,7 @@ class MappedController(Controller):
         # Recursive unapply all the controllers for which this controller is the initiator
         # so they will be re-executed
         for responder in self._get_mapped_responders(container):
-            responder_level = self._controller_level(container, responder)
-            self_level = self._controller_level(container, self)
-            if responder_level == self_level and responder.applied:
+            if self._on_same_level(container, responder) and responder.applied:
                 responder.applied = False
                 responder.input_mass_flow_with_temp = {FluidMixMapping.TEMPERATURE_KEY: np.nan,
                                                        FluidMixMapping.MASS_FLOW_KEY: np.nan}

@@ -18,6 +18,7 @@ behavior with a positive steady-state assertion (energy balance, sensible
 temperatures, non-zero exchanged heat).
 """
 
+import pytest
 import numpy as np
 import pandas as pd
 
@@ -29,6 +30,7 @@ from pandaprosumer import (
     create_controlled_dry_cooler,
     DFData,
 )
+from pandaprosumer.constants import CELSIUS_TO_K, HeatExchangerControl
 from pandaprosumer.mapping import GenericMapping, FluidMixMapping
 from pandaprosumer.run_time_series import run_timeseries
 
@@ -79,7 +81,7 @@ def _build_prosumer():
         {"bet_temp_c": [36.4] * N_STEPS, "bet_mdot_kg_per_s": [80.0] * N_STEPS},
         index=idx,
     )
-    cp_bet_idx = create_controlled_const_profile(
+    cp_primary_idx = create_controlled_const_profile(
         prosumer,
         input_columns=["bet_temp_c", "bet_mdot_kg_per_s"],
         result_columns=["bet_temp_c", "bet_mdot_kg_per_s"],
@@ -115,7 +117,7 @@ def _build_prosumer():
     )
 
     FluidMixMapping(
-        container=prosumer, initiator_id=cp_bet_idx, responder_id=hx_idx, order=0,
+        container=prosumer, initiator_id=cp_primary_idx, responder_id=hx_idx, order=0,
     )
     GenericMapping(
         container=prosumer,
@@ -195,7 +197,7 @@ def test_hx_stalls_when_secondary_cold_side_too_warm_for_primary():
     # combination. We bypass the full time-series here because reproducing the
     # exact upstream state at unit-test scope is fragile; the controller-level 
     # check is what we want to pin.
-    hx_controller = prosumer.controller.loc[2].object  # cp_bet=0, cp_air=1, hx=2
+    hx_controller = prosumer.controller.loc[2].object  # cp_primary=0, cp_air=1, hx=2
 
     mdot_1, t_1_in_out, t_1_out, mdot_2, t_2_in_out, t_2_out = (
         hx_controller.calculate_heat_exchanger(
@@ -220,3 +222,21 @@ def test_hx_stalls_when_secondary_cold_side_too_warm_for_primary():
         f"Stalled HX should preserve secondary energy balance (t_2_out >= t_2_in); "
         f"got t_2_in_c={t_2_in_out}, t_2_out_c={t_2_out}"
     )
+
+
+def test_hx_pins_primary_outlet_at_cold_approach_when_secondary_inlet_too_warm():
+    """A secondary inlet above ``t_1_in_c - min_delta_t_1_c``: the primary leaves ``MIN_DELTA_T_COLD_C`` above it."""
+    prosumer, period = _build_prosumer()
+    hx_controller = prosumer.controller.loc[2].object  # cp_primary=0, cp_air=1, hx=2
+
+    t_1_in_c, t_2_in_c, t_2_out_c = 40.0, 36.0, 36.8
+    mdot_1, t_1_in_out, t_1_out, mdot_2, t_2_in_out, t_2_out = hx_controller.calculate_heat_exchanger(
+        prosumer, t_2_out_c=t_2_out_c, t_2_in_c=t_2_in_c, mdot_2_kg_per_s=10.0, t_1_in_c=t_1_in_c)
+
+    assert t_1_out == pytest.approx(t_2_in_c + HeatExchangerControl.MIN_DELTA_T_COLD_C)
+    assert t_1_in_out == pytest.approx(t_1_in_c)
+    assert (t_2_in_out, t_2_out) == pytest.approx((t_2_in_c, t_2_out_c))
+    assert mdot_1 > 0 and mdot_2 > 0
+    cp_1 = hx_controller.primary_fluid.get_heat_capacity(CELSIUS_TO_K + (t_1_in_c + t_1_out) / 2)
+    cp_2 = hx_controller.secondary_fluid.get_heat_capacity(CELSIUS_TO_K + (t_2_in_c + t_2_out_c) / 2)
+    assert mdot_1 * cp_1 * (t_1_in_c - t_1_out) == pytest.approx(mdot_2 * cp_2 * (t_2_out_c - t_2_in_c), rel=1e-6)

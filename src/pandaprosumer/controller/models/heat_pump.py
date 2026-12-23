@@ -11,6 +11,7 @@ from pandapipes import call_lib
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
 from pandaprosumer.constants import CELSIUS_TO_K, TEMPERATURE_CONVERGENCE_THRESHOLD_C, MAX_RERUN
 from pandaprosumer.controller.base import BasicProsumerController
+from pandaprosumer.controller.return_temperature import ReturnTemperatureSolver
 from pandaprosumer.controller.min_on_off_time import MinOnOffTimeMixin
 from pandaprosumer.controller.power_cap import _capped, _setpoint
 
@@ -62,6 +63,8 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         
         # Store the previous compressor power for applying ramp up / ramp down speed constraints
         self.p_comp_previous_kw = np.nan
+        # Evaporator temperature difference of the previous time step (see _ramp_down)
+        self.delta_t_evap_previous_c = np.nan
         # Whether the ShadowedInputWarning was already emitted (once per controller, not once per step)
         self._warned_shadowed_t_evap_in = False
 
@@ -150,11 +153,10 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         # Calculate operating percentage compared to previous state
         operating_ratio = p_comp_kw / self.p_comp_previous_kw
 
-        # Maintain proportional temperatures (percentage of previous delta)
-        # FIXME: use self.last_result['t_previous_evap_out_c'] instead
-        if not np.isnan(self.t_previous_evap_out_c) and not np.isnan(self.t_previous_evap_in_c):
-            delta_t_evap_previous = self.t_previous_evap_in_c - self.t_previous_evap_out_c
-            delta_t_evap_c = delta_t_evap_previous * operating_ratio
+        # Maintain proportional temperatures (percentage of the previous time step's delta, stored with its
+        # compressor power once converged: the t_previous_evap_* values are only the state of the rerun loop)
+        if self.delta_t_evap_previous_c > 0.1:
+            delta_t_evap_c = self.delta_t_evap_previous_c * operating_ratio
             t_evap_out_c = t_evap_in_c - delta_t_evap_c
         else:
             # Fallback: use default delta_t_evap_c
@@ -463,7 +465,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         p_comp_kw = q_evap_kw / (cop_hp - 1)
         q_cond_kw = q_evap_kw + p_comp_kw
 
-        # FixMe: Should set the condenser output temperature or mass flow ?
+        # Keep the requested condenser outlet, deliver the flow the evaporator allows (as at max_p_comp_kw)
         cp_cond_kj_per_kgk = self.cond_fluid.get_heat_capacity(CELSIUS_TO_K + (t_cond_out_c + t_cond_in_c) / 2) / 1000
         mdot_cond_kg_per_s = p_comp_kw * cop_hp / (cp_cond_kj_per_kgk * (t_cond_out_c - t_cond_in_c))
 
@@ -477,6 +479,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
             "t_previous_evap_in_c": self.t_previous_evap_in_c,
             "mdot_previous_evap_kg_per_s": self.mdot_previous_evap_kg_per_s,
             "p_comp_previous_kw": self.p_comp_previous_kw,
+            "delta_t_evap_previous_c": self.delta_t_evap_previous_c,
         }
 
     def _restore_state(self):
@@ -485,6 +488,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
             self.t_previous_evap_in_c = self._backup_state["t_previous_evap_in_c"]
             self.mdot_previous_evap_kg_per_s = self._backup_state["mdot_previous_evap_kg_per_s"]
             self.p_comp_previous_kw = self._backup_state["p_comp_previous_kw"]
+            self.delta_t_evap_previous_c = self._backup_state["delta_t_evap_previous_c"]
 
     def control_step(self, prosumer):
         """
@@ -526,6 +530,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         # A heat pump that has not run for min_on_time_s yet cannot stop: it runs at least at min_p_comp_kw
         stop_locked = self._is_stop_locked(prosumer)
 
+        return_solver = ReturnTemperatureSolver()
         rerun = True
         nb_runs = 0
         while rerun:
@@ -584,21 +589,12 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
                                                                    overflow_strategy=overflow_strategy)
 
             rerun = False
-            if len(self._get_mapped_responders(prosumer)) > 1 and mdot_cond_kg_per_s < mdot_cond_required_kg_per_s:
-                # FixMe: Can't test this case in a single model test without mapping (no responders)
-                # If the heat Pump is not able to deliver the required mass flow,
-                # recalculate the condenser input temperature, considering that all the downstream elements will be
-                # still return the same temperature, even if the mass flow delivered to them by the Heat Pump is lower
-                t_return_tab_c = self.get_treturn_tab_c(prosumer)
-                if abs(mdot_cond_kg_per_s) > 1e-8:
-                    t_cond_in_new_c = np.sum(result_mdot_tab_kg_per_s * t_return_tab_c) / mdot_cond_kg_per_s
-                else:
-                    t_cond_in_new_c = t_cond_in_required_c
-                if abs(t_cond_in_new_c - t_cond_in_required_c) > TEMPERATURE_CONVERGENCE_THRESHOLD_C:
-                    # If this recalculation changes the condenser input temperature, rerun the calculation
-                    # with the new temperature
-                    t_cond_in_required_c = t_cond_in_new_c
-                    rerun = True
+            t_cond_in_next_c = self._next_return_c(prosumer, return_solver,
+                                                   mdot_cond_kg_per_s < mdot_cond_required_kg_per_s,
+                                                   result_mdot_tab_kg_per_s, t_cond_in_required_c)
+            if t_cond_in_next_c is not None:
+                t_cond_in_required_c = t_cond_in_next_c
+                rerun = True
 
         # After merit-order capping, ensure mass and energy balance at the interface.
         # If the effective condenser mass flow differs from what the model used, re-run the
@@ -698,10 +694,12 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
                                             CELSIUS_TO_K + (t_evap_out_c + self.t_keep_return_c) / 2)) / 1e3)
             self.finalize(prosumer, result, result_fluid_mix)
             self.applied = True
-            self.t_previous_evap_out_c = np.nan  # FIXME: should be nan ?
+            # The previous evaporator values are the state of the rerun loop within a time step: reset once converged
+            self.t_previous_evap_out_c = np.nan
             self.t_previous_evap_in_c = np.nan
             self.mdot_previous_evap_kg_per_s = np.nan
             self.p_comp_previous_kw = p_comp_kw  # Store the last compressor power value
+            self.delta_t_evap_previous_c = t_evap_in_c - t_evap_out_c
         else:
             # Else, reapply the upstream controllers with the new temperature so no energy appears or disappears
             self._unapply_initiators(prosumer)

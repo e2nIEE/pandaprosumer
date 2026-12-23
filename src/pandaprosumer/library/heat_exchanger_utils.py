@@ -50,12 +50,15 @@ def calculate_temperature_difference(a, delta_t, is_cold=True):
             # dichotomy_fun is strictly decreasing on [x_min, x_max], 0 < x < 1
             x_max = 1 - 1e-10
             x_min = (a - 1) / (a - 0.001)
+            is_increasing = False
         else:
-            # dichotomy_fun is strictly increasing on [x_max, x_min], x < 0
+            # 0 < a < 1: the root is at x < 0, where dichotomy_fun is increasing (positive on [(a - 1) / a, 0[);
+            # the left edge is pushed until dichotomy_fun is negative there
             x_max = (a - 1) / a
-            x_min = 3 * x_max
+            x_min = _expand_until_sign(dichotomy_fun, x_max, negative=True)
+            is_increasing = True
 
-        x_mean = solve_dichotomy(dichotomy_fun, x_min, x_max, is_increasing=False)
+        x_mean = solve_dichotomy(dichotomy_fun, x_min, x_max, is_increasing=is_increasing)
         return (1 - x_mean) * delta_t
     else:
         dichotomy_fun = lambda x: a * x - np.log(1 + x) if (1 + x) > 1e-10 else float('inf')
@@ -64,11 +67,26 @@ def calculate_temperature_difference(a, delta_t, is_cold=True):
             x_max = -1 + 1e-10
             x_min = (1 - a) / (a - 0.001)
         else:
-            # dichotomy_fun is strictly increasing on [x_min, x_max], x > 0
+            # dichotomy_fun is strictly increasing on [x_min, x_max], x > 0; the right edge is pushed until
+            # dichotomy_fun is positive there
             x_min = max((1 - a) / (a - 0.001), -0.999)
-            x_max = 3 * x_min
+            x_max = _expand_until_sign(dichotomy_fun, x_min, negative=False)
         x_mean = solve_dichotomy(dichotomy_fun, x_min, x_max)
         return (1 + x_mean) * delta_t
+
+
+def _expand_until_sign(f, x_edge, negative):
+    """
+    The point ``3 * x_edge``, pushed away from 0 by doubling until ``f`` has the requested sign there:
+    an edge for a dichotomy whose root lies beyond ``x_edge`` on that side.
+    """
+    x = 3 * x_edge
+    for _ in range(60):
+        if (f(x) < 0) == negative:
+            return x
+        x *= 2
+    logger.warning(f"Dichotomy bracket: no sign change of f found up to x={x}")
+    return x
 
 
 def compute_temp(q_ratio, q_u_w, t_in_c, t_fluid_in_c, t_fluid_out_c,
@@ -104,18 +122,23 @@ def compute_temp(q_ratio, q_u_w, t_in_c, t_fluid_in_c, t_fluid_out_c,
             lmtd_n = (delta_t_hot_n - delta_t_cold_n) / np.log(delta_t_hot_n / delta_t_cold_n)
         a = delta_t / (q_ratio * lmtd_n)
 
-        if a > HeatExchangerControl.OUT_OF_RANGE_THRESHOLD:
-            # The exchanger is far oversized for the requested duty (q_ratio << 1): 1-x = exp(-a) is below
-            # double precision, so the dichotomy cannot resolve it. Take the a -> inf limit instead: the
-            # outlet pinches on the other side's inlet (delta_t_result -> 0).
-            logger.debug(f"Heat Exchanger far below nominal duty (a={a:.1f} > "
-                         f"{HeatExchangerControl.OUT_OF_RANGE_THRESHOLD}, q_u_w={q_u_w:.0f}W, "
-                         f"t_in_c={t_in_c}°C, t_fluid_out_c={t_fluid_out_c}°C): pinching the outlet "
-                         f"on the other side's inlet t_fluid_in_c={t_fluid_in_c}°C")
-            delta_t_result = 0.
+        if a <= 0:
+            # No approach on the side the duty is driven from (the primary feed at or below the secondary
+            # outlet asked, the air at or above the fluid outlet asked): no exchange, the LMTD has no root
+            t_out_c = t_in_c
         else:
-            delta_t_result = calculate_temperature_difference(a, delta_t, is_cold=not heat_consumer)
-        t_out_c = t_fluid_in_c - delta_t_result if heat_consumer else t_fluid_in_c + delta_t_result
+            if a > HeatExchangerControl.OUT_OF_RANGE_THRESHOLD:
+                # The exchanger is far oversized for the requested duty (q_ratio << 1): 1-x = exp(-a) is below
+                # double precision, so the dichotomy cannot resolve it. Take the a -> inf limit instead: the
+                # outlet pinches on the other side's inlet (delta_t_result -> 0).
+                logger.debug(f"Heat Exchanger far below nominal duty (a={a:.1f} > "
+                             f"{HeatExchangerControl.OUT_OF_RANGE_THRESHOLD}, q_u_w={q_u_w:.0f}W, "
+                             f"t_in_c={t_in_c}°C, t_fluid_out_c={t_fluid_out_c}°C): pinching the outlet "
+                             f"on the other side's inlet t_fluid_in_c={t_fluid_in_c}°C")
+                delta_t_result = 0.
+            else:
+                delta_t_result = calculate_temperature_difference(a, delta_t, is_cold=not heat_consumer)
+            t_out_c = t_fluid_in_c - delta_t_result if heat_consumer else t_fluid_in_c + delta_t_result
     # Find the primary mass flow rate so that the heat exchanged by the fluid on the primary side is equal to q_u
     # mdot_1_kg_per_s = q_u_w / (cp_1_j_per_kgk * (t_1_in_c - t_1_out_c))
     # mdot_air_kg_per_s = q_u_w / (cp_air_j_per_kgk * (t_air_out_c - t_air_in_c))
