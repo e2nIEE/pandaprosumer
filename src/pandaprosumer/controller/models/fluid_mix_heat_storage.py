@@ -618,19 +618,27 @@ class FluidMixHeatStorageController(BasicProsumerController):
                 mdot_bypass_kg_per_s = mdot_received_kg_per_s
                 t_bypass_in_c = t_received_in_c
                 mdot_charge_kg_per_s = 0
+                # Demand energy the bypass does not carry (iso-energy)
+                e_residual_kgk = (mdot_demand_kg_per_s * (t_demand_out_c - t_demand_in_c)
+                                  - mdot_bypass_kg_per_s * (t_received_in_c - t_demand_in_c))
                 # If the required output temperature is between the feed and outlet layer temperature, calculate
                 # the discharge mass flow to get this required temperature
                 if abs(t_demand_out_c - t_discharge_out_c) > self._get_element_param(prosumer, "t_discharge_out_tol_c"):
                     mdot_discharge_kg_per_s = mdot_bypass_kg_per_s * (t_received_in_c - t_demand_out_c) / (
                             t_demand_out_c - t_discharge_out_c)
+                    if mdot_discharge_kg_per_s > 0:
+                        # Capped at the residual energy: with the outlet layer just under the demand's feed, the
+                        # mixing formula draws an unbounded flow of lukewarm water
+                        delta_t_discharge_c = t_discharge_out_c - t_demand_in_c
+                        mdot_discharge_kg_per_s = (min(mdot_discharge_kg_per_s,
+                                                       max(0.0, e_residual_kgk) / delta_t_discharge_c)
+                                                   if delta_t_discharge_c > 1e-9 else 0.0)
                 else:
                     mdot_discharge_kg_per_s = mdot_demand_kg_per_s - mdot_bypass_kg_per_s
                 if mdot_discharge_kg_per_s <= 0 and mdot_demand_kg_per_s > 0:
                     # No bypass flow (no source running): the mixing formula gives no discharge. Discharge the
                     # demand energy the bypass does not carry instead (see _residual_discharge_mdot).
-                    e_demand = mdot_demand_kg_per_s * (t_demand_out_c - t_demand_in_c)
-                    e_bypass = mdot_bypass_kg_per_s * (t_received_in_c - t_demand_in_c)  # iso-energy
-                    mdot_discharge_kg_per_s = self._residual_discharge_mdot(prosumer, e_demand - e_bypass,
+                    mdot_discharge_kg_per_s = self._residual_discharge_mdot(prosumer, e_residual_kgk,
                                                                             t_discharge_out_c, t_demand_in_c)
             else:
                 # The bypass serves the demand, the surplus charges the tank. A full tank cannot store it: bypass
@@ -822,8 +830,11 @@ class FluidMixHeatStorageController(BasicProsumerController):
             "e_usable_kwh": e_usable_kwh,
         }
         extra_values = self._extra_result_values(prosumer)
-        for column, value in zip(self.result_columns[len(self.last_result):], extra_values):
-            self.last_result[column] = value
+        extra_columns = self.result_columns[len(self.last_result):]
+        if len(extra_values) != len(extra_columns):
+            raise ValueError(f"{type(self).__name__}._extra_result_values returned {len(extra_values)} values for the "
+                             f"{len(extra_columns)} columns after the common ones: {list(extra_columns)}")
+        self.last_result.update(zip(extra_columns, extra_values))
         result = np.array([[mdot_received_kg_per_s, t_received_in_c, t_received_out_c, q_received_kw,
                             mdot_charge_kg_per_s, t_received_in_c, t_charge_out_c, q_charge_kw,
                             mdot_discharge_kg_per_s, t_demand_in_c, t_discharge_out_c, q_discharge_kw,

@@ -88,6 +88,7 @@ Output Time Series
     "q_delivered_kw ", "The storage delivered power to the downstream elements (including bypass)", "kW"
     "e_stored_kwh ", "The heat stored in every layer compared to the initial state (negative when the tank is colder than it started)", "kWh"
     "e_usable_kwh ", "The heat the demand can still draw: the layers not colder than ``min_useful_temp_c`` minus 0.5 K, above the demand's return", "kWh"
+    "t_mean_c ", "The mean temperature of the tank at the end of the step: the mass-weighted mean of the layer temperatures", "Degree Celsius"
 
 Connections
 -----------------------

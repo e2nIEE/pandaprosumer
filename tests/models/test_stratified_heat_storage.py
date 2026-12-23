@@ -1,6 +1,7 @@
 import pytest
 import numpy as np
 from pandaprosumer import create_empty_prosumer_container, create_period, create_stratified_heat_storage, create_controlled_stratified_heat_storage
+from pandaprosumer.constants import CELSIUS_TO_K
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
 
 
@@ -15,6 +16,22 @@ def _key_results(shs_controller):
             shs_controller.step_results[0, cols.index("t_discharge_out_c")],
             shs_controller.step_results[0, cols.index("q_delivered_kw")],
             shs_controller.step_results[0, cols.index("e_stored_kwh")]]
+
+
+def _run_hour_without_demand(t_received_in_c, mdot_received_kg_per_s, **shs_params):
+    """A storage alone (no demand) run over one 1 h step; returns its controller."""
+    prosumer = create_empty_prosumer_container()
+    period = create_period(prosumer, 3600, name="foo", start="2020-01-01 00:00:00", end="2020-01-01 11:59:59",
+                           timezone="utc")
+    shs_idx = create_controlled_stratified_heat_storage(prosumer, order=0, h_ext_w_per_m2k=0, period=period,
+                                                        **_default_argument(), **shs_params)
+    shs = prosumer.controller.iloc[shs_idx].object
+    shs.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY] = t_received_in_c
+    shs.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY] = mdot_received_kg_per_s
+    shs.t_m_to_deliver = lambda x: (0, 0, [0])
+    shs.time_step(prosumer, "2020-01-01 00:00:00")
+    shs.control_step(prosumer)
+    return shs
 
 
 def _default_period(prosumer):
@@ -211,11 +228,36 @@ class TestStratifiedHeatStorage:
             "mdot_charge_kg_per_s", "t_charge_in_c", "t_charge_out_c", "q_charge_kw",
             "mdot_discharge_kg_per_s", "t_discharge_in_c", "t_discharge_out_c", "q_discharge_kw",
             "mdot_delivered_kg_per_s", "t_delivered_in_c", "t_delivered_out_c", "q_delivered_kw",
-            "e_stored_kwh", "e_usable_kwh",
+            "e_stored_kwh", "e_usable_kwh", "t_mean_c",
         ]
 
         assert shs_controller.input_columns == input_columns_expected
         assert shs_controller.result_columns == result_columns_expected
+
+    def test_mean_temperature_after_a_charge(self):
+        """
+        ``t_mean_c`` is the mass-weighted mean of the layers at the end of the step: after a charge, between the
+        initial and the charge temperatures, and the temperature whose rise over the tank's mass gives ``e_stored_kwh``.
+        """
+        shs = _run_hour_without_demand(80, 1.5, min_useful_temp_c=22.5)
+        cols = shs.result_columns
+        t_mean_c = shs.step_results[0, cols.index("t_mean_c")]
+        e_stored_kwh = shs.step_results[0, cols.index("e_stored_kwh")]
+        masses_kg = shs._layer_masses_kg()
+        cp_kj_per_kgk = float(shs.fluid.get_heat_capacity(CELSIUS_TO_K + (t_mean_c + 22.5) / 2)) / 1e3
+
+        assert t_mean_c == pytest.approx(np.average(shs._layer_temps_c, weights=masses_kg), abs=1e-9)
+        assert 22.5 < t_mean_c < 80
+        assert shs.last_result["t_mean_c"] == t_mean_c
+        assert e_stored_kwh == pytest.approx(masses_kg.sum() * cp_kj_per_kgk * (t_mean_c - 22.5) / 3600, rel=1e-2)
+
+    def test_mean_temperature_of_a_stratified_start(self):
+        """With no flow, ``t_mean_c`` is the mean of the initial layers, tilted towards the denser, colder ones."""
+        shs = _run_hour_without_demand(80, 0, k_fluid_w_per_mk=0, n_layers=5,
+                                       init_layer_temps_c=[30., 40., 50., 60., 70.])
+        t_mean_c = shs.step_results[0, shs.result_columns.index("t_mean_c")]
+        assert t_mean_c == pytest.approx(50., abs=0.1)
+        assert t_mean_c < 50.
 
     def test_controller_run_control(self):
         """
