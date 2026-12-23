@@ -601,6 +601,36 @@ class TestHeatPump:
         assert hp_controller.result_mass_flow_with_temp == [{FluidMixMapping.TEMPERATURE_KEY: t_high_c,
                                                              FluidMixMapping.MASS_FLOW_KEY: pytest.approx(1., .01)}]
 
+    def test_controller_run_control_ramp_down_keeps_evaporator_proportion(self):
+        """
+        Ramping down over several steps (no lift: the source is warmer than the outlet asked), the evaporator
+        temperature difference stays proportional to the compressor power of the previous step, so it follows
+        the compressor power from the last step that ran normally.
+        """
+        params = {'mode': 'carnot', 'carnot_efficiency': 0.5, 'pinch_c': 0, 'delta_t_evap_c': 15,
+                  'max_p_comp_kw': 500, 'min_p_comp_kw': .01, 'max_ramp_down_kw_per_s': 30,
+                  'max_t_cond_out_c': 100, 'max_cop': 10}
+        prosumer = create_empty_prosumer_container()
+        hp_controller = prosumer.controller.iloc[create_controlled_heat_pump(
+            prosumer, period=_default_period(prosumer), **params)].object
+
+        steps = [("2020-01-01 00:00:00", 20, (80, 30, [1.5])),
+                 ("2020-01-01 00:00:01", 45, (40, 30, [1.])),
+                 ("2020-01-01 00:00:02", 45, (40, 30, [1.]))]
+        results = []
+        for time, t_evap_in_c, demand in steps:
+            hp_controller.t_m_to_deliver = lambda x, d=demand: d
+            hp_controller.time_step(prosumer, time)
+            hp_controller.inputs = np.array([[t_evap_in_c]])
+            hp_controller.control_step(prosumer)
+            hp_controller.finalize_control(prosumer)
+            results.append(dict(zip(hp_controller.result_columns, hp_controller.step_results[0])))
+
+        p_comp_kw = [r["p_comp_kw"] for r in results]
+        assert p_comp_kw[1:] == pytest.approx([p_comp_kw[0] - 30, p_comp_kw[0] - 60])
+        for r, p_kw in zip(results[1:], p_comp_kw[1:]):
+            assert r["t_evap_in_c"] - r["t_evap_out_c"] == pytest.approx(15 * p_kw / p_comp_kw[0])
+
     @pytest.mark.parametrize("t_cond_out_c, t_evap_in_c, mdot_dmd, expected_behavior", [
         # Normal operation
         (80, 20, 1.0, "normal"),

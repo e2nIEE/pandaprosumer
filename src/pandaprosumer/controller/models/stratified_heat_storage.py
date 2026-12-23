@@ -72,7 +72,7 @@ class StratifiedHeatStorageController(FluidMixHeatStorageController):
         # warm water under cold water does not last in a tank: an inverted initial profile is what it mixes to
         self._layer_temps_c = [float(t) for t in mix_inverted_layers(np.array(self._layer_temps_c, dtype=float))]
 
-        # TODO: use thermal conductivity of prosumer.fluid
+        # A pandapipes fluid has no thermal conductivity property: it is an element parameter
         k_w_per_mk = self._get_element_param(prosumer, 'k_fluid_w_per_mk')  # 0.598  # water
         self.H_m = self._get_element_param(prosumer, 'tank_height_m')
         r_int_m = self._get_element_param(prosumer, 'tank_internal_radius_m')

@@ -103,8 +103,7 @@ def _calculate_electric_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_
         # If the consumed electrical power is too high, recalculate the output mass flow rate
         p_el_consumed_kw = max_p_kw
         q_fluid_kw = p_el_consumed_kw * (efficiency_percent / 100)
-        # FixMe: Should update the output temperature or the mass flow rate ?
-        # t_out_c = t_in_c + q_fluid_kw / (mdot_kg_per_s * cp_fluid_kj_per_kgk)
+        # Keep the requested outlet, deliver less flow: the return of the responders is solved by ReturnTemperatureSolver
         mdot_kg_per_s = q_fluid_kw / (cp_fluid_kj_per_kgk * (t_out_c - t_in_c))
 
     # Apply maximum temperature constraint after all other calculations by keeping power constant
