@@ -16,12 +16,12 @@ import hashlib
 import numpy as np
 import pandapipes
 import pandas as pd
-try:  # pandapipes >= 0.19: the branch columns are attributes of IdxBranch, the heat transfer coefficient is U
+try:  # pandapipes >= 0.16: the branch columns are attributes of IdxBranch
     from pandapipes.idx_branch import IdxBranch as _branch
-    U = _branch.U
-except ImportError:
+except ImportError:  # pandapipes 0.14, 0.15: module constants
     import pandapipes.idx_branch as _branch
-    U = _branch.ALPHA
+# pandapipes 0.19 renamed the heat transfer coefficient ALPHA to U
+U = _branch.U if hasattr(_branch, "U") else _branch.ALPHA
 LENGTH, TEXT, TOUTINIT, D = _branch.LENGTH, _branch.TEXT, _branch.TOUTINIT, _branch.D
 from pandapipes.pf.pipeflow_setup import get_lookup
 
