@@ -98,6 +98,10 @@ def run_control(energy_system, ctrl_variables=None, max_iter=30, **kwargs):
     # initial run (takes time, but is not needed for every kind of controller)
     ctrl_variables = net_initialization_multinet(energy_system, ctrl_variables, **kwargs)
 
+    if not energy_system['nets']:
+        # No net, nothing can fail to converge: mark it converged, else the prosumers are never stepped
+        ctrl_variables['converged'] = True
+
     # run each controller step in given controller order
     control_implementation(energy_system, controller_order, ctrl_variables, max_iter,
                            evaluate_net_fct=_evaluate_multinet, **kwargs)

@@ -3,23 +3,40 @@ import numpy as np
 from .base import BaseMapping
 
 
-def _add_mapping(initiator_controller, responder_controller, initiator_column, responder_column, conversion_function = lambda x : x):
+_CONTRIBUTIONS_ATTR = "_generic_mapping_contribs"
+
+
+def reset_generic_mapping_contributions(responder_controller):
+    """Forget the contributions the GenericMappings stored on a responder that has just reset its inputs."""
+    responder_controller.__dict__.pop(_CONTRIBUTIONS_ATTR, None)
+
+
+def _apply_mapping(mapping, initiator_controller, responder_controller, initiator_column, responder_column,
+                   conversion_function, sign):
+    """
+    Add (sign=1) or subtract (sign=-1) one mapped column onto the responder input, NaN counting as 0.
+
+    Idempotent across reapply re-fires: each mapping's last contribution is stored on the responder, stamped with the
+    time step, and replaced on a re-fire within the same step; distinct mappings still sum. Across time steps the value
+    accumulates onto the responder input as before (a responder such as the Supervisor resets it in control_step).
+    An input reset to NaN holds no earlier contribution, and a responder that resets its inputs forgets the stored
+    ones (:func:`reset_generic_mapping_contributions`).
+    """
     init_col_idx = initiator_controller.result_columns.index(initiator_column)  # ToDo: add detailed error if IndexError
     resp_col_idx = responder_controller.input_columns.index(responder_column)
     initiator_result = initiator_controller.step_results[:, init_col_idx]
-    mapped_value = conversion_function(initiator_result)
-    previous_value = responder_controller.inputs[:, resp_col_idx]
-    responder_controller.inputs[:, resp_col_idx] = np.nan_to_num(previous_value, nan=0.) + mapped_value
-
-
-# ToDo: test subtract mapping and exception, do we need subtract (for el coupling)?
-def _subtract_mapping(initiator_controller, responder_controller, initiator_column, responder_column, conversion_function = lambda x : x):
-    init_col_idx = initiator_controller.result_columns.index(initiator_column)
-    resp_col_idx = responder_controller.input_columns.index(responder_column)
-    initiator_result = initiator_controller.step_results[:, init_col_idx]
-    mapped_value = conversion_function(initiator_result)
-    previous_value = responder_controller.inputs[:, resp_col_idx]
-    responder_controller.inputs[:, resp_col_idx] = np.nan_to_num(previous_value, nan=0.) - mapped_value
+    mapped_value = sign * conversion_function(initiator_result)
+    book = responder_controller.__dict__.setdefault(_CONTRIBUTIONS_ATTR, {})
+    key = (id(mapping), responder_column)
+    now = getattr(initiator_controller, "time", None)
+    stamp, previous_contrib = book.get(key, (None, 0.))
+    if stamp is None or now is None or stamp != now:
+        previous_contrib = 0.
+    current_value = responder_controller.inputs[:, resp_col_idx]
+    previous_contrib = np.where(np.isnan(current_value), 0., previous_contrib)
+    previous_value = np.nan_to_num(current_value, nan=0.)
+    responder_controller.inputs[:, resp_col_idx] = previous_value - previous_contrib + mapped_value
+    book[key] = (now, mapped_value)
 
 
 class GenericMapping(BaseMapping):
@@ -81,29 +98,15 @@ class GenericMapping(BaseMapping):
         :param responder_controller: The responding controller
         """
         if self._check_order(): self.check_controllers_orders(initiator_controller, responder_controller)
-        if self.application_operation == 'add':
-            # if initiator_controller.has_elements and initiator_controller._nb_elements >= 2:
-            if isinstance(self.initiator_column, list):
-                for initiator_column, responder_column in zip(self.initiator_column, self.responder_column):
-                    _add_mapping(initiator_controller, responder_controller,
-                                 initiator_column, responder_column,
-                                 self.conversion_function)
-            else:
-                _add_mapping(initiator_controller, responder_controller,
-                             self.initiator_column, self.responder_column,
-                             self.conversion_function)
-        elif self.application_operation == 'subtract':
-            # if initiator_controller.has_elements and initiator_controller._nb_elements >= 2:
-            if isinstance(self.initiator_column, list):
-                for initiator_column, responder_column in zip(self.initiator_column, self.responder_column):
-                    _subtract_mapping(initiator_controller, responder_controller,
-                                      initiator_column, responder_column,
-                                      self.conversion_function)
-            else:
-                _subtract_mapping(initiator_controller, responder_controller,
-                                  self.initiator_column, self.responder_column,
-                                  self.conversion_function)
-        else:
+        sign = {"add": 1.0, "subtract": -1.0}.get(self.application_operation)
+        if sign is None:
             raise ValueError(f"Application operation '{self.application_operation}' not supported for GenericMapping"
                              f"from controller '{initiator_controller.name}' on column '{self.initiator_column}' "
                              f"to controller '{responder_controller.name}' on column '{self.responder_column}'")
+        if isinstance(self.initiator_column, list):
+            columns = zip(self.initiator_column, self.responder_column)
+        else:
+            columns = [(self.initiator_column, self.responder_column)]
+        for initiator_column, responder_column in columns:
+            _apply_mapping(self, initiator_controller, responder_controller, initiator_column, responder_column,
+                           self.conversion_function, sign)

@@ -368,10 +368,7 @@ class StratifiedHeatStorageController(BasicProsumerController):
         t_charge_out_c = self._t_charge_out
 
         # If the storage is full -> do not required heat from upstream for charging
-        remaining_capacity_kwh = self._get_max_stored_energy_kwh(t_charge_in_c, t_required_in_c) - \
-                                 self._get_stored_energy_kwh(t_charge_in_c)
-        if mdot_demand_kg_per_s > 0 and remaining_capacity_kwh < self._get_element_param(prosumer,
-                                                                                         "max_remaining_capacity_kwh"):
+        if self._is_tank_full(prosumer, t_required_in_c, mdot_demand_kg_per_s):
             # FixMe: Go here if min_useful_temp_c = t_charge_in_c > t_required_in_c = t_demand_out_c
             return t_demand_out_c, t_demand_in_c, mdot_demand_kg_per_s
 
@@ -385,9 +382,7 @@ class StratifiedHeatStorageController(BasicProsumerController):
         # Optional cap so the SHS doesn't ask the upstream producer for more
         # mass flow than it can supply. Without this, oversized cold-layer
         # counts trigger an unbounded reapply loop and ControllerNotConverged.
-        max_charge_mdot = self._get_element_param(prosumer, 'max_charge_mdot_kg_per_s')
-        if max_charge_mdot is not None and not np.isnan(max_charge_mdot):
-            mdot_charge_kg_per_s = min(mdot_charge_kg_per_s, float(max_charge_mdot))
+        mdot_charge_kg_per_s = self._cap_charge_mdot(prosumer, mdot_charge_kg_per_s)
 
         # Request the iso-energy bypass flow, as split in _calculate_heat_storage.
         if t_required_in_c > t_demand_out_c:
@@ -403,10 +398,36 @@ class StratifiedHeatStorageController(BasicProsumerController):
             t_required_out_c = (mdot_bypass_kg_per_s * t_demand_in_c + mdot_charge_kg_per_s * t_charge_out_c) / mdot_required_kg_per_s
 
         if not np.isnan(self.t_previous_out_charge_c):
-            mdot_charge_kg_per_s = mdot_demand_kg_per_s * (t_demand_in_c - t_required_out_c) / (t_required_out_c - t_charge_out_c)
+            # Reapply pass: charge flow consistent with the fed-back return. Its denominator vanishes as the tank
+            # fills, so guard it, clamp at 0 and cap it as on the first pass.
+            denom_c = t_required_out_c - t_charge_out_c
+            if abs(denom_c) > 1e-6:
+                mdot_charge_kg_per_s = mdot_demand_kg_per_s * (t_demand_in_c - t_required_out_c) / denom_c
+            else:
+                mdot_charge_kg_per_s = 0.0
+            mdot_charge_kg_per_s = self._cap_charge_mdot(prosumer, max(mdot_charge_kg_per_s, 0.0))
             return self.t_previous_in_charge_c, self.t_previous_out_charge_c, mdot_charge_kg_per_s
 
         return t_required_in_c, t_required_out_c, mdot_required_kg_per_s
+
+    def _cap_charge_mdot(self, prosumer, mdot_charge_kg_per_s):
+        """Cap the requested charge mass flow at max_charge_mdot_kg_per_s, if set."""
+        max_charge_mdot = self._get_element_param(prosumer, 'max_charge_mdot_kg_per_s')
+        if max_charge_mdot is not None and not np.isnan(max_charge_mdot):
+            return min(mdot_charge_kg_per_s, float(max_charge_mdot))
+        return mdot_charge_kg_per_s
+
+    def _is_tank_full(self, prosumer, t_charge_c, mdot_demand_kg_per_s):
+        """
+        Whether the energy the tank can still store when charged at t_charge_c is below max_remaining_capacity_kwh.
+        Shared by the request (_t_m_to_receive_init) and the split (_calculate_heat_storage) so that they agree.
+        Without demand the tank is never full, as a surplus could not be diverted.
+        """
+        t_useful_c = self._get_element_param(prosumer, 'min_useful_temp_c')
+        remaining_capacity_kwh = (self._get_max_stored_energy_kwh(t_useful_c, t_charge_c)
+                                  - self._get_stored_energy_kwh(t_useful_c))
+        return bool(mdot_demand_kg_per_s > 0
+                    and remaining_capacity_kwh < self._get_element_param(prosumer, "max_remaining_capacity_kwh"))
 
     @property
     def _t_charge_out(self):
@@ -511,9 +532,15 @@ class StratifiedHeatStorageController(BasicProsumerController):
                     else:
                         mdot_discharge_kg_per_s = 0.0
             else:
-                # If this energy can be provided, charging with the extra mass flow
-                mdot_bypass_kg_per_s = mdot_toprovide_kg_per_s
-                mdot_charge_kg_per_s = mdot_received_kg_per_s - mdot_bypass_kg_per_s
+                # A full tank cannot store the surplus: bypass the whole received stream to the demand (over-serving
+                # it, q_uncovered < 0), so the return stays the demand return the source was promised and no energy
+                # is lost.
+                if self._is_tank_full(prosumer, t_received_in_c, mdot_demand_kg_per_s):
+                    mdot_charge_kg_per_s = 0.0
+                    mdot_bypass_kg_per_s = mdot_received_kg_per_s
+                else:
+                    mdot_bypass_kg_per_s = mdot_toprovide_kg_per_s
+                    mdot_charge_kg_per_s = mdot_received_kg_per_s - mdot_bypass_kg_per_s
                 mdot_discharge_kg_per_s = 0
                 t_bypass_in_c = t_received_in_c
 
@@ -675,9 +702,11 @@ class StratifiedHeatStorageController(BasicProsumerController):
                                                                                         self._mdot_received_kg_per_s,
                                                                                         self._t_charge_out)
 
+            # dump_on_last: a surplus the full tank could not store over-serves the last demand instead of being dropped
             result_mdot_tab_kg_per_s = self._merit_order_mass_flow(prosumer,
                                                                    mdot_delivered_kg_per_s,
-                                                                   mdot_demand_tab_kg_per_s)
+                                                                   mdot_demand_tab_kg_per_s,
+                                                                   overflow_strategy="dump_on_last")
 
             rerun = False
             if len(self._get_mapped_responders(prosumer)) > 1 and mdot_delivered_kg_per_s < mdot_demand_kg_per_s:
