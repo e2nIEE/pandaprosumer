@@ -1155,9 +1155,9 @@ def test_short_air_evaporator_books_heat_with_the_air_heat_capacity():
 # Evaporator fed by a unit: series boost (source stream + unit), unit as source, cascades
 # ---------------------------------------------------------------------------------------------------------------
 
-# The game template's heat pump (see game-api), on a 85/45 degC demand
-_GAME_HP = {'delta_t_evap_c': 5., 'carnot_efficiency': .5, 'pinch_c': 5., 'max_p_comp_kw': 200., 'min_p_comp_kw': 0.,
-            'max_cop': 6., 'max_t_cond_out_c': 110., 'mode': 'lorenz'}
+# A 200 kW heat pump serving an 85/45 degC demand
+_HP_85_45 = {'delta_t_evap_c': 5., 'carnot_efficiency': .5, 'pinch_c': 5., 'max_p_comp_kw': 200., 'min_p_comp_kw': 0.,
+             'max_cop': 6., 'max_t_cond_out_c': 110., 'mode': 'lorenz'}
 _T_FEED_C, _T_RETURN_C = 85., 45.
 
 
@@ -1255,14 +1255,14 @@ class TestHeatPumpEvaporatorSeriesBoost:
 
     def test_source_only_heat_pump_is_unchanged_by_the_boost_parameter(self):
         """No unit on the evaporator: the boost has nothing to heat, the source stream feeds the evaporator."""
-        plain = _run_plant(300., _GAME_HP, source={'t_c': 30.})
-        boosted = _run_plant(300., {**_GAME_HP, 'evap_boost_k': 10.}, source={'t_c': 30.})
+        plain = _run_plant(300., _HP_85_45, source={'t_c': 30.})
+        boosted = _run_plant(300., {**_HP_85_45, 'evap_boost_k': 10.}, source={'t_c': 30.})
         pd.testing.assert_frame_equal(plain['hp'], boosted['hp'])
         assert plain['hp']['t_evap_in_c'].tolist() == [30., 30.]
         assert plain['hd']['q_uncovered_kw'].abs().max() < 1e-6
 
     def test_the_unit_heats_the_source_stream_by_the_boost(self):
-        res = _run_plant(300., {**_GAME_HP, 'evap_boost_k': 10.}, source=_SOURCE, boiler=_BOILER)
+        res = _run_plant(300., {**_HP_85_45, 'evap_boost_k': 10.}, source=_SOURCE, boiler=_BOILER)
         hp, gb, hd = res['hp'], res['gb'], res['hd']
         # The boiler heats exactly the source stream, from the source temperature by the boost
         assert gb['t_in_c'].tolist() == pytest.approx([30., 30.])
@@ -1278,7 +1278,7 @@ class TestHeatPumpEvaporatorSeriesBoost:
         assert hd['q_uncovered_kw'].abs().max() < 1e-6
 
     def test_the_boost_raises_the_cop(self):
-        params = {**_GAME_HP, 'max_cop': np.nan}
+        params = {**_HP_85_45, 'max_cop': np.nan}
         plain = _run_plant(300., params, source=_SOURCE)
         boosted = _run_plant(300., {**params, 'evap_boost_k': 10.}, source=_SOURCE, boiler=_BOILER)
         assert (boosted['hp']['cop'] > plain['hp']['cop'] + 0.5).all()
@@ -1286,11 +1286,11 @@ class TestHeatPumpEvaporatorSeriesBoost:
 
     def test_the_unit_is_asked_at_every_step(self):
         """The request does not come from the previous step's evaporator state: every step heats the stream."""
-        res = _run_plant(300., {**_GAME_HP, 'evap_boost_k': 10.}, source=_SOURCE, boiler=_BOILER, steps=4)
+        res = _run_plant(300., {**_HP_85_45, 'evap_boost_k': 10.}, source=_SOURCE, boiler=_BOILER, steps=4)
         assert res['gb']['q_kw'].tolist() == pytest.approx([_water_heat_kw(12., 30., 40.)] * 4, rel=1e-3)
 
     def test_an_undersized_unit_leaves_the_rest_of_the_stream_unheated(self):
-        res = _run_plant(300., {**_GAME_HP, 'evap_boost_k': 10.}, source=_SOURCE,
+        res = _run_plant(300., {**_HP_85_45, 'evap_boost_k': 10.}, source=_SOURCE,
                          boiler={**_BOILER, 'max_q_kw': 100.})
         hp, gb, hd = res['hp'], res['gb'], res['hd']
         assert gb['q_kw'].tolist() == pytest.approx([100., 100.], rel=1e-3)
@@ -1303,7 +1303,7 @@ class TestHeatPumpEvaporatorSeriesBoost:
         assert hd['q_uncovered_kw'].abs().max() < 1e-6
 
     def test_an_idle_unit_leaves_the_whole_stream_unheated(self):
-        res = _run_plant(300., {**_GAME_HP, 'evap_boost_k': 10.}, source=_SOURCE,
+        res = _run_plant(300., {**_HP_85_45, 'evap_boost_k': 10.}, source=_SOURCE,
                          boiler={**_BOILER, 'in_service': False})
         hp, hd = res['hp'], res['hd']
         assert hp['t_evap_in_c'].tolist() == pytest.approx([30., 30.])
@@ -1312,15 +1312,15 @@ class TestHeatPumpEvaporatorSeriesBoost:
         assert hd['q_uncovered_kw'].abs().max() < 1e-6
 
     def test_no_condenser_demand_asks_the_unit_for_nothing(self):
-        res = _run_plant(0., {**_GAME_HP, 'evap_boost_k': 10.}, source=_SOURCE, boiler=_BOILER)
+        res = _run_plant(0., {**_HP_85_45, 'evap_boost_k': 10.}, source=_SOURCE, boiler=_BOILER)
         assert res['gb']['q_kw'].tolist() == pytest.approx([0., 0.])
         assert res['hp']['q_cond_kw'].tolist() == pytest.approx([0., 0.])
 
     def test_without_the_source_flow_the_boost_is_off(self):
         """``t_evap_in_c`` mapped but no source flow: the unit is the evaporator's source, as without the boost."""
-        boosted = _run_plant(300., {**_GAME_HP, 'evap_boost_k': 10., 'delta_t_hot_default_c': 45.},
+        boosted = _run_plant(300., {**_HP_85_45, 'evap_boost_k': 10., 'delta_t_hot_default_c': 45.},
                              boiler=_BOILER)
-        plain = _run_plant(300., {**_GAME_HP, 'delta_t_hot_default_c': 45.}, boiler=_BOILER)
+        plain = _run_plant(300., {**_HP_85_45, 'delta_t_hot_default_c': 45.}, boiler=_BOILER)
         pd.testing.assert_frame_equal(plain['hp'], boosted['hp'])
 
 
@@ -1328,7 +1328,7 @@ class TestHeatPumpUnitAsSource:
     """A unit alone on the evaporator: a closed loop it reheats to ``t_feed_demand - delta_t_hot_default_c``."""
 
     def test_a_boiler_feeds_the_evaporator_at_the_asked_temperature(self):
-        res = _run_plant(300., {**_GAME_HP, 'delta_t_hot_default_c': 45.}, boiler=_BOILER)
+        res = _run_plant(300., {**_HP_85_45, 'delta_t_hot_default_c': 45.}, boiler=_BOILER)
         hp, gb, hd = res['hp'], res['gb'], res['hd']
         assert gb['t_out_c'].tolist() == pytest.approx([40., 40.])
         assert hp['t_evap_in_c'].tolist() == pytest.approx([40., 40.])
@@ -1341,7 +1341,7 @@ class TestHeatPumpUnitAsSource:
 
     def test_the_default_delta_asks_for_water_too_hot_to_lift(self):
         """delta_t_hot_default_c = 5 asks the boiler for 80 degC: no lift is left, the heat pump stays off."""
-        res = _run_plant(300., _GAME_HP, boiler=_BOILER)
+        res = _run_plant(300., _HP_85_45, boiler=_BOILER)
         assert res['hp']['q_cond_kw'].tolist() == pytest.approx([0., 0.])
 
 
@@ -1349,8 +1349,8 @@ class TestHeatPumpCascade:
     """Wastewater 30 degC -> heat pump 1 -> 45 degC -> heat pump 2's evaporator -> 85 degC."""
 
     def test_two_heat_pumps_in_cascade_cover_the_demand(self):
-        res = _run_plant(300., {**_GAME_HP, 'delta_t_hot_default_c': 40.},
-                         upstream_hp=({**_GAME_HP, 'max_p_comp_kw': 200.}, 30.))
+        res = _run_plant(300., {**_HP_85_45, 'delta_t_hot_default_c': 40.},
+                         upstream_hp=({**_HP_85_45, 'max_p_comp_kw': 200.}, 30.))
         hp1, hp2, hd = res['hp1'], res['hp'], res['hd']
         assert hp1['t_cond_out_c'].tolist() == pytest.approx([45., 45.])
         assert hp2['t_evap_in_c'].tolist() == pytest.approx([45., 45.])
