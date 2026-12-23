@@ -89,7 +89,7 @@ class HeatStorageController(BasicProsumerController):
         else:
             self._restore_state()
 
-        if not (self.in_service and getattr(prosumer, self.obj.element_name).iloc[self.obj.element_index[0]].in_service):
+        if not (self.in_service and getattr(prosumer, self.obj.element_name).loc[self.obj.element_index[0], 'in_service']):
             self.applied = True
             return
 
@@ -114,8 +114,7 @@ class HeatStorageController(BasicProsumerController):
 
         self._soc = fill_level_kwh / _q_capacity_kwh
         demand_kw = demand_kwh / (self.resol / 3600)
-        assert 0 <= self._soc <= 1, (f"SOC = {self._soc} invalid for controller {self.name} in prosumer {prosumer.name}"
-                                     f"at timestep {self.time}")
+        self._check(0 <= self._soc <= 1, f"SOC = {self._soc} is outside [0, 1]", prosumer)
         result = np.array([pd.Series(self._soc), pd.Series(demand_kw), pd.Series(q_received_kw)])
         self.last_result = {
             "soc": self._soc,

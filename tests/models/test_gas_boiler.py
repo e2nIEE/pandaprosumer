@@ -1,6 +1,7 @@
 import pytest
 import numpy as np
 from pandaprosumer import create_empty_prosumer_container, create_period, create_gas_boiler, create_controlled_gas_boiler
+from pandaprosumer.controller.mapped import ControllerStateError
 from pandaprosumer.controller.models.gas_boiler import _calculate_gas_boiler_temp
 from pandaprosumer.mapping.fluid_mix import FluidMixMapping
 
@@ -592,10 +593,17 @@ class TestGasBoiler:
         assert boiler.step_results[0][0] == pytest.approx(0.0, abs=1e-6)  # q_kw
 
     def test_controller_real_inversion_still_raises(self):
-        prosumer = create_empty_prosumer_container()
-        idx = create_controlled_gas_boiler(prosumer, period=_default_period(prosumer), **_default_argument())
+        """A ControllerStateError naming the controller, the timestep and the prosumer."""
+        prosumer = create_empty_prosumer_container(name="test_prosumer")
+        idx = create_controlled_gas_boiler(prosumer, period=_default_period(prosumer), name="boiler_a",
+                                           **_default_argument())
         boiler = prosumer.controller.iloc[idx].object
         boiler.t_m_to_deliver = lambda x: (25.0, 30.0, [0.2])
         boiler.time_step(prosumer, "2020-01-01 00:00:00")
-        with pytest.raises(AssertionError, match="lower than t_in_required_c"):
+        with pytest.raises(ControllerStateError, match="lower than t_in_required_c") as exc_info:
             boiler.control_step(prosumer)
+        message = str(exc_info.value)
+        assert boiler.name_class() in message
+        assert "'boiler_a'" in message
+        assert "2020-01-01 00:00:00" in message
+        assert "'test_prosumer'" in message

@@ -231,7 +231,7 @@ class DryCoolerController(BasicProsumerController):
             a_cold = min_a
             q_ratio = delta_t_cold_c / (min_a * lmtd_nom)
             q_exchanged_w = q_ratio * q_exchanged_nom_w
-            # FixMe: Change the mass flow rate at inlet ! (max mdot dependent on temp level) (could also change temp?)
+            # Less fluid flow through the exchanger: the rest of the supplied flow bypasses it (see control_step)
             mdot_fluid_kg_per_s = q_exchanged_w / (cp_fluid_j_per_kgk * delta_t_fluid_c)
             # delta_t_cold_c = _calculate_cold_temperature_difference(a, delta_t_hot)
             t_air_out_c = min_t_air_out_c
@@ -344,7 +344,7 @@ class DryCoolerController(BasicProsumerController):
         else:
             self._restore_state()
 
-        if not (self.in_service and getattr(prosumer, self.obj.element_name).iloc[self.obj.element_index[0]].in_service):
+        if not (self.in_service and getattr(prosumer, self.obj.element_name).loc[self.obj.element_index[0], 'in_service']):
             self.applied = True
             return
 
@@ -366,9 +366,8 @@ class DryCoolerController(BasicProsumerController):
             # A dry cooler cannot warm the fluid: saturate an infeasible external setpoint at the inlet.
             t_out_required_c = min(t_out_required_c, t_in_supplied_c)
 
-        assert not np.isnan(t_in_supplied_c), f"Dry Cooler {self.name} t_in_supplied_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
-        assert not np.isnan(t_out_required_c), f"Dry Cooler {self.name} t_out_required_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
-        assert not np.isnan(mdot_supplied_kg_per_s), f"Dry Cooler {self.name} mdot_supplied_kg_per_s is NaN for timestep {self.time} in prosumer {prosumer.name}"
+        self._check_not_nan(prosumer, t_in_supplied_c=t_in_supplied_c, t_out_required_c=t_out_required_c,
+                            mdot_supplied_kg_per_s=mdot_supplied_kg_per_s)
 
         (q_exchanged_kw, p_fans_kw, n_rpm, mdot_air_m3_per_h,
          mdot_air_kg_per_s, t_air_in_c, t_air_out_c,
@@ -383,8 +382,10 @@ class DryCoolerController(BasicProsumerController):
             if mdot_fluid_kg_per_s > mdot_supplied_kg_per_s:
                 # If the primary mass flow is higher than the one required by the Cooler,
                 # recalculate the secondary mass flow to reduce the heat demand to reduce the primary mass flow
-                # ToDo: This case should never happen for the dry cooler ?
-                assert abs(mdot_fluid_kg_per_s - mdot_supplied_kg_per_s) < .01
+                # Only float noise: the exchanger calculation never raises the fluid flow above the supplied one
+                self._check(abs(mdot_fluid_kg_per_s - mdot_supplied_kg_per_s) < .01,
+                            f"mdot_fluid_kg_per_s != mdot_supplied_kg_per_s "
+                            f"({mdot_fluid_kg_per_s} != {mdot_supplied_kg_per_s})", prosumer)
             elif mdot_fluid_kg_per_s < mdot_supplied_kg_per_s:
                 # If the primary mass flow is lower than the one required by the Cooler,
                 # model a bypass on the primary side where the extra mass flow doesn't exchange heat.
@@ -413,9 +414,8 @@ class DryCoolerController(BasicProsumerController):
             "mdot_water_kg_per_s": mdot_water_kg_per_s,
         }
 
-        assert round(t_fluid_out_c, 4) <= round(t_fluid_in_c, 4), f"Dry Cooler {self.name} t_fluid_out_c > t_fluid_in_c ({t_fluid_out_c} > {t_fluid_in_c}) for timestep {self.time} in prosumer {prosumer.name}"
+        self._check(round(t_fluid_out_c, 4) <= round(t_fluid_in_c, 4), f"t_fluid_out_c > t_fluid_in_c ({t_fluid_out_c} > {t_fluid_in_c})", prosumer)
 
-        # ToDo: Add a condition to check whether the mass flows are equal
         if np.isnan(self.t_keep_return_c) or mdot_fluid_kg_per_s == 0 or abs(t_fluid_out_c - self.t_keep_return_c) < TEMPERATURE_CONVERGENCE_THRESHOLD_C:  # or len(self._get_mapped_initiators_on_same_level(prosumer)) == 0:
             # If the actual output temperature is the same as the promised one, the controller is correctly applied
             self.finalize(prosumer, result)

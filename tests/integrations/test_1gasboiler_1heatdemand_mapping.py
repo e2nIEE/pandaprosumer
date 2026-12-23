@@ -113,8 +113,7 @@ class Test1GasBoiler1HeatDemandMapping:
         dmd_out_temp_c = prosumer.time_series.loc[1].data_source.df.t_out_c
         
         assert_series_equal(gb_mdot_kg_per_s, dmd_mdot_kg_per_s, check_names=False, rtol=.01)
-        # FixMe: need higher tolerance for the power, may be due to the fact that the "cp" value of water depends on the temperature
-        assert_series_equal(gb_power_kw, dmd_power_kw, check_names=False, rtol=.05)
+        assert_series_equal(gb_power_kw, dmd_power_kw, check_names=False, rtol=1e-4)
         assert_series_equal(gb_out_temp_c, dmd_in_temp_c, check_names=False, rtol=.01)
         assert_series_equal(dmd_out_temp_c, gb_in_temp_c, check_names=False, rtol=.01)
 

@@ -624,7 +624,7 @@ class TestHeatPump:
         q_evap_down_kw = q_cond_down_kw - power_comp_down_kw
         expected = [q_cond_down_kw, power_comp_down_kw, q_evap_down_kw, 2.942916, 1.3593034839, t_low_c, t_high_c, 2.98481122, t_amb_c, t_out_c]
         assert hp_controller.step_results == pytest.approx(np.array([expected]))
-        # FixMe: The mapped mass flow is 1 only, so the difference disappeared
+        # 'cap' drops the ramp-down surplus: the demand gets its 1 kg/s ('dump_proportional' would deliver it)
         assert hp_controller.result_mass_flow_with_temp == [{FluidMixMapping.TEMPERATURE_KEY: t_high_c,
                                                              FluidMixMapping.MASS_FLOW_KEY: pytest.approx(1., .01)}]
 

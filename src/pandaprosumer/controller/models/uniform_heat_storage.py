@@ -258,8 +258,7 @@ class UniformHeatStorageController(FluidMixHeatStorageController):
             mdot_discharge_tank_kg_per_s = _bisect_increasing(heat_out, heat_kgk_per_s, mdot_cap_kg_per_s)
 
         t_end_c, t_step_mean_c = step(mdot_discharge_tank_kg_per_s)  # end of the step, mean over the step
-        assert t_end_c > 0, (f"Uniform heat storage {self.name}: the tank temperature fell to {t_end_c} °C "
-                             f"at timestep {self.time}")
+        self._check(t_end_c > 0, f"the tank temperature fell to {t_end_c} °C", prosumer)
         self._layer_temps_c = [t_end_c]
         self._q_loss_kw = self._ua_w_per_k * (t_step_mean_c - self._t_ext_c) / 1e3
 

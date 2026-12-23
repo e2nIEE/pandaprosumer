@@ -233,7 +233,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
     def _calculate_heat_pump(self, prosumer, mdot_cond_kg_per_s, t_cond_out_c, t_cond_in_c, t_evap_in_c, pinch_c):
         """
         Main method for Heat Pump physical calculation during one time step
-        FixMe: Use cop_hp or cop_lz ? (Need electric consumption data)
+        COP: Carnot or Lorenz, from the element's 'mode' (default 'lorenz', see _cop_mode)
         FixMe: Check how the out of range cases should be manage (need data ?)
         """
         cp_cond_kj_per_kgk = self.cond_fluid.get_heat_capacity(CELSIUS_TO_K + (t_cond_out_c + t_cond_in_c) / 2) / 1000
@@ -501,7 +501,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         else:
             self._restore_state()
 
-        if not (self.in_service and getattr(prosumer, self.obj.element_name).iloc[self.obj.element_index[0]].in_service):
+        if not (self.in_service and getattr(prosumer, self.obj.element_name).loc[self.obj.element_index[0], 'in_service']):
             self.applied = True
             return
 
@@ -517,13 +517,12 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         t_cond_out_required_c, t_cond_in_required_c, mdot_tab_required_kg_per_s = self.t_m_to_deliver(prosumer)
         mdot_cond_required_kg_per_s = np.sum(mdot_tab_required_kg_per_s)
 
-        assert not np.isnan(mdot_cond_required_kg_per_s), f"Heat Pump {self.name} mdot_cond_required_kg_per_s is NaN for timestep {self.time} in prosumer {prosumer.name}"
-        assert not np.isnan(t_cond_out_required_c), f"Heat Pump {self.name} t_cond_out_required_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
-        assert not np.isnan(t_cond_in_required_c), f"Heat Pump {self.name} t_cond_in_required_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
-        assert not np.isnan(self._t_evap_in_c), f"Heat Pump {self.name} t_evap_in_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
+        self._check_not_nan(prosumer, mdot_cond_required_kg_per_s=mdot_cond_required_kg_per_s,
+                            t_cond_out_required_c=t_cond_out_required_c,
+                            t_cond_in_required_c=t_cond_in_required_c, t_evap_in_c=self._t_evap_in_c)
         self._warn_if_t_evap_in_shadowed()
-        assert t_cond_out_required_c >= t_cond_in_required_c, f"Heat Pump {self.name} t_cond_out_required_c < t_cond_in_required_c for timestep {self.time} in prosumer {prosumer.name}"
-        assert mdot_cond_required_kg_per_s >= 0, f"Heat Pump {self.name} mdot_cond_kg_per_s is negative ({mdot_cond_required_kg_per_s}) for timestep {self.time} in prosumer {prosumer.name}"
+        self._check(t_cond_out_required_c >= t_cond_in_required_c, "t_cond_out_required_c < t_cond_in_required_c", prosumer)
+        self._check(mdot_cond_required_kg_per_s >= 0, f"mdot_cond_kg_per_s is negative ({mdot_cond_required_kg_per_s})", prosumer)
 
         # A heat pump that has not been stopped for min_off_time_s yet stays off, whatever the demand
         start_locked = self._is_start_locked(prosumer)
@@ -652,9 +651,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         # heat is drawn from the source (no flow on a free source, a fixed supplied flow is bypassed).
         # q_cond and p_comp are kept: q_cond < p_comp, the difference is lost by the compressor (no heat created)
         if q_evap_kw < 0.0:
-            assert q_evap_kw > -5.0, (
-                f"Heat Pump {self.name} q_evap_kw grossly negative ({q_evap_kw}) "
-                f"for timestep {self.time} in prosumer {prosumer.name}")
+            self._check(q_evap_kw > -5.0, f"q_evap_kw grossly negative ({q_evap_kw})", prosumer)
             q_evap_kw = 0.0
             mdot_evap_kg_per_s = max(mdot_evap_kg_per_s, 0.0)
             t_evap_out_c = t_evap_in_c
@@ -676,15 +673,12 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
             "t_evap_out_c": t_evap_out_c,
         }
 
-        assert cop_hp >= 0, f"Heat Pump {self.name} COP is negative ({cop_hp}) for timestep {self.time} in prosumer {prosumer.name}"
-        assert mdot_evap_kg_per_s >= 0, f"Heat Pump {self.name} mdot_evap_kg_per_s is negative ({mdot_evap_kg_per_s}) for timestep {self.time} in prosumer {prosumer.name}"
-        assert mdot_cond_kg_per_s >= 0, f"Heat Pump {self.name} mdot_cond_kg_per_s is negative ({mdot_cond_kg_per_s}) for timestep {self.time} in prosumer {prosumer.name}"
-        assert p_comp_kw >= 0, f"Heat Pump {self.name} p_comp_kw is negative ({p_comp_kw}) for timestep {self.time} in prosumer {prosumer.name}"
-        assert q_cond_kw >= 0, f"Heat Pump {self.name} q_cond_kw is negative ({q_cond_kw}) for timestep {self.time} in prosumer {prosumer.name}"
-        assert q_evap_kw >= 0, f"Heat Pump {self.name} q_evap_kw is negative ({q_evap_kw}) for timestep {self.time} in prosumer {prosumer.name}"
+        self._check_non_negative(prosumer, cop_hp=cop_hp, mdot_evap_kg_per_s=mdot_evap_kg_per_s,
+                                 mdot_cond_kg_per_s=mdot_cond_kg_per_s, p_comp_kw=p_comp_kw,
+                                 q_cond_kw=q_cond_kw, q_evap_kw=q_evap_kw)
         max_t_cond_out_c = self._get_element_param(prosumer, 'max_t_cond_out_c')
         if not np.isnan(max_t_cond_out_c):
-            assert t_cond_out_c <= max_t_cond_out_c, f"Heat Pump {self.name} t_cond_out_c is higher than the maximum ({t_cond_out_c} > {max_t_cond_out_c}) for timestep {self.time} in prosumer {prosumer.name}"
+            self._check(t_cond_out_c <= max_t_cond_out_c, f"t_cond_out_c is higher than the maximum ({t_cond_out_c} > {max_t_cond_out_c})", prosumer)
 
         if np.isnan(self.t_keep_return_c) or mdot_evap_kg_per_s == 0 or abs(t_evap_out_c - self.t_keep_return_c) < TEMPERATURE_CONVERGENCE_THRESHOLD_C or len(self._get_mapped_initiators_on_same_level(prosumer)) == 0:
             # If the actual output temperature is the same as the promised one, the storage is correctly applied.

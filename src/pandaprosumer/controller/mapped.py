@@ -40,6 +40,10 @@ class EnergyLeakWarning(UserWarning):
     pass
 
 
+class ControllerStateError(AssertionError):
+    """Inconsistent controller state; an AssertionError subclass that is still raised under ``python -O``."""
+
+
 class MappedController(Controller):
     """
     Base class for all prosumer controllers that are associated to an element and can be mapped.
@@ -176,8 +180,8 @@ class MappedController(Controller):
                 self.element_index = self.obj.element_index
                 self.element_instance = container[self.element_name].loc[self.element_index, :]
 
-        # ToDo: create the input_mass_flow_with_temp and result_mass_flow_with_temp attribute only when necessary
-        #    using inheritance for models who can only have input or output fluid
+        # Every controller carries the fluid input and outputs: a model without fluid input or output leaves them
+        # unused
         self.input_mass_flow_with_temp = {FluidMixMapping.TEMPERATURE_KEY: np.nan,
                                           FluidMixMapping.MASS_FLOW_KEY: np.nan}
         self.result_mass_flow_with_temp = []
@@ -437,8 +441,9 @@ class MappedController(Controller):
     def _are_initiators_converged(self, prosumer):
         """
         Check if all the controllers for which this controller is the responder are converged.
-        Return True if the controller has no initiator
-        # ToDo: check if same level
+        Return True if the controller has no initiator.
+        An initiator runs on the same level as this controller or on an earlier one, which has converged already
+        this time step: checking all of them only holds this controller back for the initiators of its own level.
 
         :param prosumer: The prosumer object
         :return: True if all the controllers are converged, False otherwise
@@ -581,6 +586,33 @@ class MappedController(Controller):
                 )
 
         return mdot_res_tab_kg_per_s
+
+    def _check(self, condition, message, container=None):
+        """
+        Raise ControllerStateError, with the controller context, if ``condition`` is false.
+
+        :param condition: The condition that must hold
+        :param message: What is wrong (e.g. "t_out_c is NaN"), or a callable returning it, called only on failure
+        :param container: The prosumer container, to name it in the message
+        """
+        if condition:
+            return
+        if callable(message):
+            message = message()
+        context = f"{self.name_class()} '{self.name}' at timestep {self.time}"
+        if container is not None:
+            context += f" in prosumer '{container.name}'"
+        raise ControllerStateError(f"{context}: {message}")
+
+    def _check_not_nan(self, container, **values):
+        """:meth:`_check` that none of the keyword ``values`` (scalars or arrays) is NaN."""
+        for name, value in values.items():
+            self._check(not np.isnan(value).any(), f"{name} is NaN", container)
+
+    def _check_non_negative(self, container, **values):
+        """:meth:`_check` that each of the keyword ``values`` is >= 0."""
+        for name, value in values.items():
+            self._check(value >= 0, lambda: f"{name} is negative ({value})", container)
 
     def _check_fluid_mix_balance(self, container, q_kw, mdot_kg_per_s,
                                  t_out_c, t_in_c, result_mdot_tab_kg_per_s,

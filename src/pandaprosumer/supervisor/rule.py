@@ -146,7 +146,7 @@ class Rule:
                 df = getattr(prosumer, prosumer.controller.iloc[c].object.obj.element_name)
                 element_index = prosumer.controller.iloc[c].object.obj.element_index[0]
 
-                if hasattr(df.iloc[element_index], a):
+                if a in df.columns:
                     current_value = df.at[element_index, a]
                     if a.startswith("max_") or a.startswith("min_"):
                         if (c not in supervisor.assert_rule) or (a not in supervisor.assert_rule[c]):
@@ -178,7 +178,7 @@ class Rule:
                 df = getattr(prosumer, prosumer.controller.iloc[c].object.obj.element_name)
                 element_index = prosumer.controller.iloc[c].object.obj.element_index[0]
 
-                if hasattr(df.iloc[element_index], a):
+                if a in df.columns:
                     current_value = df.at[element_index, a]
                     if a.startswith("max_") or a.startswith("min_"):
                         if (c not in supervisor.assert_rule) or (a not in supervisor.assert_rule[c]):

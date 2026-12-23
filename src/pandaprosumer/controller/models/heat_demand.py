@@ -215,7 +215,7 @@ class HeatDemandController(BasicProsumerController):
         else:
             self._restore_state()
 
-        if not (self.in_service and getattr(prosumer, self.obj.element_name).iloc[self.obj.element_index[0]].in_service):
+        if not (self.in_service and getattr(prosumer, self.obj.element_name).loc[self.obj.element_index[0], 'in_service']):
             self.applied = True
             return
 
@@ -266,11 +266,9 @@ class HeatDemandController(BasicProsumerController):
             self.mdot_previous_in_kg_per_s = np.nan
             return
 
-        assert not np.isnan(self._t_in_c), f"Heat Demand {self.name} t_in_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
-        assert not np.isnan(t_feed_demand_c), f"Heat Demand {self.name} t_feed_demand_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
-        assert not np.isnan(t_return_demand_c), f"Heat Demand {self.name} t_return_demand_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
-        assert not np.isnan(q_demand_kw), f"Heat Demand {self.name} q_demand_kw is NaN for timestep {self.time} in prosumer {prosumer.name}"
-        assert not np.isnan(mdot_demand_kg_per_s), f"Heat Demand {self.name} mdot_demand_kg_per_s is NaN for timestep {self.time} in prosumer {prosumer.name}"
+        self._check_not_nan(prosumer, t_in_c=self._t_in_c, t_feed_demand_c=t_feed_demand_c,
+                            t_return_demand_c=t_return_demand_c, q_demand_kw=q_demand_kw,
+                            mdot_demand_kg_per_s=mdot_demand_kg_per_s)
 
         if self._t_in_c < t_return_demand_c:
             # A feed colder than the return cannot heat anything: the water passes through and leaves at the

@@ -148,8 +148,6 @@ def compute_temp(q_ratio, q_u_w, t_in_c, t_fluid_in_c, t_fluid_out_c,
     elif t_out_c > t_in_c and not heat_consumer:
         t_out_c = t_in_c
         mdot_kg_per_s = 0
-    # elif a == 0:  # Note: Can go there with 'a' not defined if T_in_1 is nan
-    #     mdot_kg_per_s = HeatExchangerControl.MIN_PRIMARY_MASS_FLOW_KG_PER_S  # 0.2 m3/h  FixMe: Why ?
     else:
         mdot_kg_per_s = q_u_w / (cp_j_per_kgk * abs(t_in_c - t_out_c))
 

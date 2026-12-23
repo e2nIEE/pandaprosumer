@@ -400,7 +400,7 @@ class FluidMixHeatStorageController(BasicProsumerController):
 
         # If the storage is full -> do not required heat from upstream for charging
         if self._is_tank_full(prosumer, t_required_in_c, mdot_demand_kg_per_s):
-            # FixMe: Go here if min_useful_temp_c = t_charge_in_c > t_required_in_c = t_demand_out_c
+            # Also reached when the demand feed is below min_useful_temp_c: a colder charge stores nothing usable
             forward_request = (t_demand_out_c, t_demand_in_c, mdot_bypass_demand_kg_per_s)
             if np.isnan(self.t_previous_out_charge_c) or not np.isnan(mdot_charge_setpoint_kg_per_s):
                 return forward_request
@@ -635,14 +635,14 @@ class FluidMixHeatStorageController(BasicProsumerController):
         if np.isnan(mdot_received_kg_per_s):
             mdot_received_kg_per_s = 0.0
         if np.isnan(t_received_in_c):
-            assert mdot_received_kg_per_s == 0, (
-                f"Storage {self.name}: received {mdot_received_kg_per_s} kg/s at a NaN temperature at timestep "
-                f"{self.time}")
+            self._check(mdot_received_kg_per_s == 0,
+                        f"t_received_in_c is NaN but mdot_received_kg_per_s is non-zero ({mdot_received_kg_per_s})",
+                        prosumer)
             t_received_in_c = float(self._layer_temps_c[-1])
         if np.isnan(t_demand_in_c):
-            assert mdot_demand_kg_per_s == 0, (
-                f"Storage {self.name}: demand of {mdot_demand_kg_per_s} kg/s with a NaN return temperature at "
-                f"timestep {self.time}")
+            self._check(mdot_demand_kg_per_s == 0,
+                        f"t_demand_in_c is NaN but mdot_demand_kg_per_s is non-zero ({mdot_demand_kg_per_s})",
+                        prosumer)
             t_demand_in_c = float(self._layer_temps_c[0])
         self._resolve_ports(prosumer, t_received_in_c, t_demand_in_c, t_demand_out_c)
 
@@ -785,7 +785,7 @@ class FluidMixHeatStorageController(BasicProsumerController):
         else:
             self._restore_state()
 
-        if not (self.in_service and getattr(prosumer, self.obj.element_name).iloc[self.obj.element_index[0]].in_service):
+        if not (self.in_service and getattr(prosumer, self.obj.element_name).loc[self.obj.element_index[0], 'in_service']):
             self.applied = True
             return
 
@@ -807,9 +807,9 @@ class FluidMixHeatStorageController(BasicProsumerController):
         self._resolve_ports(prosumer, self._t_received_in_c, t_demand_in_c, t_demand_out_c)
         t_discharge_out_c = self._layer_temps_c[self._ports[2]]
 
-        assert mdot_demand_kg_per_s >= 0, f"Storage {self.name} mdot_demand_kg_per_s is negative ({mdot_demand_kg_per_s}) for timestep {self.time} in prosumer {prosumer.name}"
-        assert t_demand_out_c >= t_demand_in_c, f"Storage {self.name} t_demand_out_c < t_demand_in_c is negative ({t_demand_out_c} < {t_demand_in_c}) for timestep {self.time} in prosumer {prosumer.name}"
-        assert t_demand_in_c >= 0, f"Storage {self.name} t_demand_in_c is negative ({t_demand_in_c}) for timestep {self.time} in prosumer {prosumer.name}"
+        self._check(mdot_demand_kg_per_s >= 0, f"mdot_demand_kg_per_s is negative ({mdot_demand_kg_per_s})", prosumer)
+        self._check(t_demand_out_c >= t_demand_in_c, f"t_demand_out_c < t_demand_in_c ({t_demand_out_c} < {t_demand_in_c})", prosumer)
+        self._check(t_demand_in_c >= 0, f"t_demand_in_c is negative ({t_demand_in_c})", prosumer)
 
         layer_temp_init_c = self._layer_temps_c.copy()
         # Every pass starts from the tank as it is, not from the previous pass's outlet temperature: otherwise

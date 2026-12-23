@@ -14,7 +14,7 @@ from pandaprosumer.controller.min_on_off_time import MinOnOffTimeMixin
 def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_kgk, heating_value_kj_per_kg, 
                                efficiency_percent, max_q_kw, min_q_kw, q_previous_kw, delta_t_previous_c,
                                max_ramp_up_kw_per_s, max_ramp_down_kw_per_s, time_step_s, allow_stop, max_t_out_c=None):
-        # FixMe: q_fluid_kw reaches zero only if the max_ramp_down allows it
+        # A stop is ramped down too: q_fluid_kw reaches 0 only as fast as max_ramp_down_kw_per_s allows
         # Fast turn on / turn off is prevented by min_on_time_s / min_off_time_s (MinOnOffTimeMixin)
         
         # Calculate the demand heating power
@@ -227,7 +227,7 @@ class GasBoilerController(MinOnOffTimeMixin, BasicProsumerController):
 
         :param prosumer: The prosumer object
         """
-        if not (self.in_service and getattr(prosumer, self.obj.element_name).iloc[self.obj.element_index[0]].in_service):
+        if not (self.in_service and getattr(prosumer, self.obj.element_name).loc[self.obj.element_index[0], 'in_service']):
             self.applied = True
             return
 
@@ -236,12 +236,11 @@ class GasBoilerController(MinOnOffTimeMixin, BasicProsumerController):
         t_out_required_c, t_in_required_c, mdot_tab_required_kg_per_s = self.t_m_to_deliver(prosumer)
         mdot_required_kg_per_s = np.sum(mdot_tab_required_kg_per_s)
 
-        assert not np.isnan(t_out_required_c), f"Gas Boiler {self.name} t_out_required_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
-        assert not np.isnan(t_in_required_c), f"Gas Boiler {self.name} t_in_required_c is NaN for timestep {self.time} in prosumer {prosumer.name}"
-        assert not np.isnan(mdot_required_kg_per_s).any(), f"Gas Boiler {self.name} mdot_required_kg_per_s is NaN for timestep {self.time} in prosumer {prosumer.name}"
+        self._check_not_nan(prosumer, t_out_required_c=t_out_required_c, t_in_required_c=t_in_required_c,
+                            mdot_required_kg_per_s=mdot_required_kg_per_s)
         # a fully served responder (e.g. an upstream tank covered it) may ask for its return minus rounding noise
         t_out_required_c = clamp_temperature_noise(t_out_required_c, t_in_required_c)
-        assert t_out_required_c >= t_in_required_c, f"Gas Boiler {self.name} t_out_required_c is lower than t_in_required_c for timestep {self.time} in prosumer {prosumer.name}"
+        self._check(t_out_required_c >= t_in_required_c, "t_out_required_c is lower than t_in_required_c", prosumer)
 
         # A boiler that has not run for min_on_time_s yet behaves as if it could not stop
         allow_stop = self._get_allow_stop(prosumer) and not self._is_stop_locked(prosumer)
@@ -331,9 +330,7 @@ class GasBoilerController(MinOnOffTimeMixin, BasicProsumerController):
                 else:
                     result_mdot_tab_kg_per_s = np.array([mdot_delivered_kg_per_s])
 
-        assert q_kw >= 0, (
-            f"Gas Boiler {self.name} q_kw is negative ({q_kw}) for timestep {self.time} in prosumer {prosumer.name}"
-        )
+        self._check(q_kw >= 0, f"q_kw is negative ({q_kw})", prosumer)
 
         cp_fluid_kj_per_kgk = self.fluid.get_heat_capacity(CELSIUS_TO_K + (t_out_c + t_in_c) / 2) / 1000
         self._check_fluid_mix_balance(prosumer,
