@@ -127,7 +127,7 @@ class BatteryStorageController(BasicProsumerController):
         element_table = getattr(prosumer, self.obj.element_name)
         element_index = self.obj.element_index[0]
 
-        if not (self.in_service and element_table.iloc[element_index].in_service):
+        if not (self.in_service and element_table.at[element_index, 'in_service']):
             self.p_requested_kw = 0.0
             self.p_storage_kw = 0.0
             self.p_charge_kw = 0.0

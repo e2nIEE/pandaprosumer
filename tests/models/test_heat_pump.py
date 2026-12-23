@@ -512,6 +512,33 @@ class TestHeatPump:
         assert res["mdot_evap_kg_per_s"] == 0
         assert res["t_evap_out_c"] == pytest.approx(20)
 
+    @pytest.mark.parametrize("mode", ["lorenz", "carnot"])
+    def test_controller_run_control_reverse_path_keeps_cop_mode(self, mode):
+        """
+        A fixed evaporator flow short of the one the heat pump needs (reverse path) gives the COP of the
+        same mode as the forward path, for the same temperatures.
+        """
+        def run(mdot_evap_kg_per_s):
+            prosumer = create_empty_prosumer_container()
+            params = dict(_default_argument(), max_cop=np.nan, mode=mode)
+            hp_controller_idx = create_controlled_heat_pump(prosumer, order=0, period=_default_period(prosumer),
+                                                            **params)
+            hp_controller = prosumer.controller.iloc[hp_controller_idx].object
+            hp_controller.inputs = np.array([[30]])
+            hp_controller.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY] = 30
+            hp_controller.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY] = mdot_evap_kg_per_s
+            hp_controller.t_m_to_deliver = lambda x: (70, 40, [5])
+            hp_controller.time_step(prosumer, "2020-01-01 00:00:00")
+            hp_controller.control_step(prosumer)
+            return dict(zip(hp_controller.result_columns, hp_controller.step_results[0]))
+
+        forward = run(1000.)
+        reverse = run(.5)
+        assert reverse["mdot_evap_kg_per_s"] == pytest.approx(.5)
+        assert reverse["q_cond_kw"] < forward["q_cond_kw"]
+        assert reverse["cop"] == pytest.approx(forward["cop"], rel=1e-9)
+        assert reverse["q_cond_kw"] == pytest.approx(reverse["p_comp_kw"] * reverse["cop"], rel=1e-9)
+
     def test_controller_run_control_demand_lower_mass_flow(self):
         """
         Test the Heat Pump controller with a demand
@@ -599,9 +626,39 @@ class TestHeatPump:
         q_evap_down_kw = q_cond_down_kw - power_comp_down_kw
         expected = [q_cond_down_kw, power_comp_down_kw, q_evap_down_kw, 2.942916, 1.3593034839, t_low_c, t_high_c, 2.98481122, t_amb_c, t_out_c]
         assert hp_controller.step_results == pytest.approx(np.array([expected]))
-        # FixMe: The mapped mass flow is 1 only, so the difference disappeared
+        # 'cap' drops the ramp-down surplus: the demand gets its 1 kg/s ('dump_proportional' would deliver it)
         assert hp_controller.result_mass_flow_with_temp == [{FluidMixMapping.TEMPERATURE_KEY: t_high_c,
                                                              FluidMixMapping.MASS_FLOW_KEY: pytest.approx(1., .01)}]
+
+    def test_controller_run_control_ramp_down_keeps_evaporator_proportion(self):
+        """
+        Ramping down over several steps (no lift: the source is warmer than the outlet asked), the evaporator
+        temperature difference stays proportional to the compressor power of the previous step, so it follows
+        the compressor power from the last step that ran normally.
+        """
+        params = {'mode': 'carnot', 'carnot_efficiency': 0.5, 'pinch_c': 0, 'delta_t_evap_c': 15,
+                  'max_p_comp_kw': 500, 'min_p_comp_kw': .01, 'max_ramp_down_kw_per_s': 30,
+                  'max_t_cond_out_c': 100, 'max_cop': 10}
+        prosumer = create_empty_prosumer_container()
+        hp_controller = prosumer.controller.iloc[create_controlled_heat_pump(
+            prosumer, period=_default_period(prosumer), **params)].object
+
+        steps = [("2020-01-01 00:00:00", 20, (80, 30, [1.5])),
+                 ("2020-01-01 00:00:01", 45, (40, 30, [1.])),
+                 ("2020-01-01 00:00:02", 45, (40, 30, [1.]))]
+        results = []
+        for time, t_evap_in_c, demand in steps:
+            hp_controller.t_m_to_deliver = lambda x, d=demand: d
+            hp_controller.time_step(prosumer, time)
+            hp_controller.inputs = np.array([[t_evap_in_c]])
+            hp_controller.control_step(prosumer)
+            hp_controller.finalize_control(prosumer)
+            results.append(dict(zip(hp_controller.result_columns, hp_controller.step_results[0])))
+
+        p_comp_kw = [r["p_comp_kw"] for r in results]
+        assert p_comp_kw[1:] == pytest.approx([p_comp_kw[0] - 30, p_comp_kw[0] - 60])
+        for r, p_kw in zip(results[1:], p_comp_kw[1:]):
+            assert r["t_evap_in_c"] - r["t_evap_out_c"] == pytest.approx(15 * p_kw / p_comp_kw[0])
 
     @pytest.mark.parametrize("t_cond_out_c, t_evap_in_c, mdot_dmd, expected_behavior", [
         # Normal operation

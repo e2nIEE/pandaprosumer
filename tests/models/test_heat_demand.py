@@ -522,3 +522,18 @@ class TestHeatDemand:
         assert result[1] == pytest.approx(60.0)  # t_feed should remain 60
         assert result[2] == pytest.approx(60.0)  # t_return should equal t_feed
         assert result[3] == pytest.approx(0.0)  # mdot should remain 0
+
+
+def test_in_service_is_read_by_index_label():
+    """With a gap in the element index, the controller reads its own row (label 2), not the third row."""
+    prosumer = create_empty_prosumer_container()
+    period = _default_period(prosumer)
+    create_controlled_heat_demand(prosumer, period=period, order=0, index=0)
+    hd_idx = create_controlled_heat_demand(prosumer, period=period, order=1, index=2)
+    prosumer.heat_demand.at[2, "in_service"] = False
+    hd_controller = prosumer.controller.iloc[hd_idx].object
+    hd_controller.inputs = np.array([[np.nan, 100., 70., 40., np.nan, np.nan]])
+    hd_controller.time_step(prosumer, "2020-01-01 00:00:00")
+    hd_controller.control_step(prosumer)
+    assert hd_controller.applied
+    assert np.all(np.nan_to_num(hd_controller.step_results) == 0)

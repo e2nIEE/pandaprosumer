@@ -18,7 +18,7 @@ def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_k
                                max_ramp_up_kw_per_s, max_ramp_down_kw_per_s, time_step_s, allow_stop, max_t_out_c=None):
         # cp_fluid_kj_per_kgk: a constant, or cp(t_in_c, t_out_c) re-evaluated each time the outlet changes
         _cp = as_heat_capacity_function(cp_fluid_kj_per_kgk)
-        # FixMe: q_fluid_kw reaches zero only if the max_ramp_down allows it
+        # A stop is ramped down too: q_fluid_kw reaches 0 only as fast as max_ramp_down_kw_per_s allows
         # Fast turn on / turn off is prevented by min_on_time_s / min_off_time_s (MinOnOffTimeMixin)
         
         # Calculate the demand heating power
@@ -86,8 +86,7 @@ def _calculate_gas_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_per_k
             # If the thermal power is too high, recalculate the output mass flow rate
             q_fluid_kw = max_q_kw
             mdot_fuel_kg_per_s = q_fluid_kw / (efficiency_percent / 100) / heating_value_kj_per_kg
-            # FixMe: Should update the output temperature or the mass flow rate ?
-            # t_out_c = heated_temperature_c(cp_fluid_kj_per_kgk, t_in_c, q_fluid_kw, mdot_kg_per_s)
+            # Keep the requested outlet, deliver less flow: the return of the responders is solved by ReturnTemperatureSolver
             mdot_kg_per_s = mass_flow_for_heat_kg_per_s(_cp, t_in_c, t_out_c, q_fluid_kw)
         
         # Apply maximum temperature constraint after all other calculations by keeping power constant
@@ -231,7 +230,7 @@ class GasBoilerController(MinOnOffTimeMixin, BasicProsumerController):
 
         :param prosumer: The prosumer object
         """
-        if not (self.in_service and getattr(prosumer, self.obj.element_name).iloc[self.obj.element_index[0]].in_service):
+        if not (self.in_service and getattr(prosumer, self.obj.element_name).loc[self.obj.element_index[0], 'in_service']):
             self.applied = True
             return
 

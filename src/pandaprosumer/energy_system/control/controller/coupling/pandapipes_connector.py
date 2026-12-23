@@ -137,14 +137,6 @@ class PandapipesConnectorController(BasicProsumerController):
                     t_in_required_c = t_in_new_c
                     rerun = True
 
-        # # ToDo: Check case where cannot supplied all required mass flow
-        # if mdot_required_kg_per_s > mdot_received_kg_per_s:
-        #     mdot_bypass_kg_per_s = 0
-        #     t_return_out_c = t_in_required_c
-        # else:
-        #     mdot_bypass_kg_per_s = mdot_received_kg_per_s - sum(mdot_res_tab_kg_per_s)
-        #     t_return_out_c = (mdot_bypass_kg_per_s * t_received_feed_c + sum(mdot_res_tab_kg_per_s) * t_in_required_c) / mdot_received_kg_per_s
-
         result_fluid_mix = []
         for mdot_kg_per_s in result_mdot_tab_kg_per_s:
             result_fluid_mix.append({FluidMixMapping.TEMPERATURE_KEY: self._t_received_in_c, FluidMixMapping.MASS_FLOW_KEY: mdot_kg_per_s})

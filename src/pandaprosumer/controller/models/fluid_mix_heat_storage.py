@@ -400,7 +400,7 @@ class FluidMixHeatStorageController(BasicProsumerController):
 
         # If the storage is full -> do not required heat from upstream for charging
         if self._is_tank_full(prosumer, t_required_in_c, mdot_demand_kg_per_s):
-            # FixMe: Go here if min_useful_temp_c = t_charge_in_c > t_required_in_c = t_demand_out_c
+            # Also reached when the demand feed is below min_useful_temp_c: a colder charge stores nothing usable
             forward_request = (t_demand_out_c, t_demand_in_c, mdot_bypass_demand_kg_per_s)
             if np.isnan(self.t_previous_out_charge_c) or not np.isnan(mdot_charge_setpoint_kg_per_s):
                 return forward_request
@@ -785,7 +785,7 @@ class FluidMixHeatStorageController(BasicProsumerController):
         else:
             self._restore_state()
 
-        if not (self.in_service and getattr(prosumer, self.obj.element_name).iloc[self.obj.element_index[0]].in_service):
+        if not (self.in_service and getattr(prosumer, self.obj.element_name).loc[self.obj.element_index[0], 'in_service']):
             self.applied = True
             return
 

@@ -108,8 +108,7 @@ def _calculate_electric_boiler_temp(mdot_kg_per_s, t_out_c, t_in_c, cp_fluid_kj_
         # If the consumed electrical power is too high, recalculate the output mass flow rate
         p_el_consumed_kw = max_p_kw
         q_fluid_kw = p_el_consumed_kw * (efficiency_percent / 100)
-        # FixMe: Should update the output temperature or the mass flow rate ?
-        # t_out_c = heated_temperature_c(cp_fluid_kj_per_kgk, t_in_c, q_fluid_kw, mdot_kg_per_s)
+        # Keep the requested outlet, deliver less flow: the return of the responders is solved by ReturnTemperatureSolver
         mdot_kg_per_s = mass_flow_for_heat_kg_per_s(_cp, t_in_c, t_out_c, q_fluid_kw)
 
     # Apply maximum temperature constraint after all other calculations by keeping power constant
@@ -211,7 +210,7 @@ class ElectricBoilerController(MinOnOffTimeMixin, BasicProsumerController):
 
         :param prosumer: The prosumer object
         """
-        if not (self.in_service and getattr(prosumer, self.obj.element_name).iloc[self.obj.element_index[0]].in_service):
+        if not (self.in_service and getattr(prosumer, self.obj.element_name).loc[self.obj.element_index[0], 'in_service']):
             self.applied = True
             return
 

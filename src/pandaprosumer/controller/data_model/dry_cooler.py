@@ -8,7 +8,7 @@ from pandaprosumer.element.element_toolbox import enforce_types
 class DryCoolerControllerData:
     """
     Data class for dry cooler controller.
-    FixMe: n as array or same speed for all fans ?
+    All the fans run at the same speed n_rpm.
 
     Attributes
     ----------

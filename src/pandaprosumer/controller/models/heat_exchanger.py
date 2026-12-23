@@ -74,9 +74,9 @@ class HeatExchangerController(BasicProsumerController):
         self._first_ask_time = None
         self._first_ask = None
 
-    # FixMe: Fix the mapping (generic or fluid mix) and how to handle _mdot_feedin_kg_per_s
     @property
     def _t_feed_in_c(self):
+        """Primary feed temperature: the FluidMix stream's, else the t_feed_in_c input (GenericMapping)."""
         if not np.isnan(self.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY]):
             return self.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY]
         else:
@@ -337,6 +337,15 @@ class HeatExchangerController(BasicProsumerController):
             return 0., t_1_in_c, t_1_in_c, 0., t_2_in_c, t_2_in_c
         return mdot_1_kg_per_s, t_1_in_c, t_1_out_c, mdot_2_kg_per_s, t_2_in_c, t_2_out_c
 
+    def finalize_control(self, container):
+        """
+        Finalizes the step: forget what the exchanger was first asked, so that the next step, even one with the
+        same time stamp (a new run), records its own first ask.
+        """
+        super().finalize_control(container)
+        self._first_ask_time = None
+        self._first_ask = None
+
     def _save_state(self):
         """Backup states before Run"""
         self._backup_state = {
@@ -363,8 +372,7 @@ class HeatExchangerController(BasicProsumerController):
         else:
             self._restore_state()
 
-        if not (self.in_service and getattr(prosumer, self.obj.element_name).iloc[
-            self.obj.element_index[0]].in_service):  # FixMe: use gettattr element
+        if not (self.in_service and getattr(prosumer, self.obj.element_name).loc[self.obj.element_index[0], 'in_service']):
             self.applied = True
             return
 
