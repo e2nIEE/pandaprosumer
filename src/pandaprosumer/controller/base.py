@@ -166,8 +166,10 @@ class BasicProsumerController(MappedController):
             treturn_tab_c = np.append(treturn_tab_c, treturn_i)
             mdot_tab_kg_per_s = np.append(mdot_tab_kg_per_s, mdot_i)
 
-        # Provide the maximal feed temperature
-        tfeed_res_c = max(tfeed_tab_c)
+        # Provide the maximal feed temperature. A responder that asks for no flow does not raise it: its
+        # temperatures carry no heat (an idle heat pump reports its condenser temperatures, for instance)
+        asking = mdot_tab_kg_per_s > 0
+        tfeed_res_c = max(tfeed_tab_c[asking]) if asking.any() else max(tfeed_tab_c)
 
         # Calculate the mass flows to feed to the other responders to provide the same power
         delta_t_c = np.full(len(treturn_tab_c), tfeed_res_c) - treturn_tab_c

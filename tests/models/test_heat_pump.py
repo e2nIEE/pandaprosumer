@@ -378,7 +378,8 @@ class TestHeatPump:
         hp_controller = prosumer.controller.iloc[hp_controller_idx].object
 
         t_evap_in_needed_c, t_evap_out_needed_c, mdot_evap_kg_per_s = hp_controller.t_m_to_receive(prosumer)
-        # Fixme: t_evap_out_needed_c should be 35 ?
+        # No demand, so no flow asked: the temperatures are not used, a producer sets its feed from the responders
+        # that ask for flow (test_responder_asking_no_flow_does_not_raise_the_feed)
         assert (t_evap_in_needed_c, t_evap_out_needed_c, mdot_evap_kg_per_s) == (0, 0, 0)
 
     def test_controller_t_m_to_receive_demand(self):
@@ -405,7 +406,8 @@ class TestHeatPump:
                                                         **_default_argument())
         hp_controller = prosumer.controller.iloc[hp_controller_idx].object
         t_evap_in_needed_c, t_evap_out_needed_c, mdot_evap_kg_per_s = hp_controller.t_m_to_receive_for_t(prosumer, 35)
-        # Fixme: t_evap_out_needed_c should be 35 ?
+        # No demand, so no flow asked: the temperatures are not used, a producer sets its feed from the responders
+        # that ask for flow (test_responder_asking_no_flow_does_not_raise_the_feed)
         assert (t_evap_in_needed_c, t_evap_out_needed_c, mdot_evap_kg_per_s) == (0, 0, 0)
 
     def test_controller_t_m_to_receive_for_t_demand(self):
