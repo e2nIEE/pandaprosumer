@@ -17,13 +17,30 @@ Raises
 ------
 ValueError
     If any of the expected keys is missing, a Value Error will be raised
+PvgisUnavailableError
+    If the PVGIS service is unreachable or answers with something other than data
 """
 
+import json
 import logging
 
+import requests  # a required dependency of pvlib
 from pvlib.iotools import get_pvgis_hourly
 
 logger = logging.getLogger(__name__)
+
+
+class PvgisUnavailableError(RuntimeError):
+    """The PVGIS web service could not be reached or did not answer with data."""
+
+
+_PVGIS_UNREACHABLE = (
+    json.JSONDecodeError,
+    requests.exceptions.RequestException,
+    ConnectionError,
+    TimeoutError,
+)
+
 
 def rename_df_units(dataframe):
     """Changes the keys including the units in the dataframe output of pvlib / PVGIS
@@ -158,6 +175,14 @@ class PvProduction:
             self.pv_inputs_validation()
             self.output = get_pvgis_hourly(**self.inputs)
             rename_df_units(self.output[0])
-        except Exception:
+        except Exception as exc:
             logger.exception("PVGIS fetch failed for inputs %r", self.inputs)
+            if isinstance(exc, _PVGIS_UNREACHABLE):
+                raise PvgisUnavailableError(
+                    "The PVGIS service (https://re.jrc.ec.europa.eu/api/) did not return usable data "
+                    f"({type(exc).__name__}: {exc}). It is probably down or in maintenance: an empty or "
+                    "non-JSON answer, for instance a redirect to a 'temporary unavailability' page of the "
+                    "European Commission, makes the JSON decoding fail. Retry later, or check "
+                    "https://joint-research-centre.ec.europa.eu/photovoltaic-geographical-information-system-pvgis_en"
+                ) from exc
             raise
