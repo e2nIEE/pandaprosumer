@@ -2,11 +2,16 @@
 `StepPipeflow`: every solve of a time step restarts from the end of the previous step, and a solve whose inputs
 did not change is skipped.
 """
+import importlib.util
+import sys
+import types
 from functools import partial
 
 import pandapipes
 import pandas as pd
 import pytest
+
+import pandaprosumer.energy_system.timeseries.step_pipeflow as step_pipeflow_module
 
 from pandaprosumer import create_period
 from pandaprosumer.energy_system import create_empty_energy_system, add_net_to_energy_system
@@ -94,3 +99,30 @@ def test_run_timeseries_run_function_and_initial_run(monkeypatch, pre_solved, kw
     run = settings["run"]
     assert isinstance(run, StepPipeflow) if step_run else run is pandapipes.pipeflow
     assert settings["initial_run"] is initial_run
+
+
+_BRANCH_COLUMNS = {"LENGTH": 1, "TEXT": 2, "TOUTINIT": 3, "D": 4}
+
+
+def _idx_branch_module(layout):
+    """A stand-in for `pandapipes.idx_branch` with the column layout of one pandapipes release range."""
+    module = types.ModuleType("pandapipes.idx_branch")
+    if layout == "module constants":  # pandapipes 0.14, 0.15
+        vars(module).update(_BRANCH_COLUMNS, ALPHA=5)
+    else:  # pandapipes 0.16 - 0.18 still call the coefficient ALPHA, 0.19 renamed it U
+        coefficient = {"IdxBranch with ALPHA": {"ALPHA": 5}, "IdxBranch with U": {"U": 6}}[layout]
+        module.IdxBranch = type("IdxBranch", (), {**_BRANCH_COLUMNS, **coefficient})
+    return module
+
+
+@pytest.mark.parametrize("layout, heat_transfer_column", [
+    ("module constants", 5), ("IdxBranch with ALPHA", 5), ("IdxBranch with U", 6)])
+def test_the_module_reads_the_pipe_columns_of_every_supported_pandapipes(monkeypatch, layout, heat_transfer_column):
+    fake = _idx_branch_module(layout)
+    monkeypatch.setitem(sys.modules, "pandapipes.idx_branch", fake)
+    monkeypatch.setattr(pandapipes, "idx_branch", fake)
+    spec = importlib.util.spec_from_file_location("step_pipeflow_probe", step_pipeflow_module.__file__)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)  # a separate module object: the imported StepPipeflow stays untouched
+    assert probe.U == heat_transfer_column
+    assert (probe.LENGTH, probe.TEXT, probe.TOUTINIT, probe.D) == (1, 2, 3, 4)
