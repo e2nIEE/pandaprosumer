@@ -108,3 +108,17 @@ class TestFeedJustAboveTheOutlet:
         assert flows[1] == pytest.approx(flows[0], rel=1e-2)
         assert flows[3] == pytest.approx(flows[2], rel=1e-2)
         assert max(flows) < 3.5, "about 1.5 x the nominal primary flow of 325 kW over 85/50 degC, no pinch blow-up"
+
+    def test_a_rerun_of_the_same_time_step_records_the_new_demand(self):
+        """A second run whose first step has the time stamp of the previous run's last one sizes the starved
+        valve on its own demand, not on the demand the exchanger was first asked in the previous run."""
+        prosumer = create_empty_prosumer_container()
+        idx = create_controlled_heat_exchanger(prosumer, order=0, period=_period(prosumer), **SUBSTATION_HX)
+        hx = prosumer.controller.iloc[idx].object
+        for mdot_2_kg_per_s in (MDOT_2_KG_PER_S, 2 * MDOT_2_KG_PER_S):
+            hx.inputs = np.array([[4.]])
+            hx.t_m_to_deliver = lambda x, m=mdot_2_kg_per_s: (70., 40., [m])
+            hx.time_step(prosumer, "2020-01-01 00:00:00")
+            hx.control_step(prosumer)
+            hx.finalize_control(prosumer)
+        assert hx.step_results[0][1] == pytest.approx(2 * STARVED_MDOT_1_KG_PER_S, rel=2e-2)

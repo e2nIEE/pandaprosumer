@@ -301,10 +301,12 @@ class DryCoolerController(BasicProsumerController):
 
         # Optional speed / per-fan power bounds while rejecting heat (see dry_cooler.rst).
         # p_fan = a·n³ is monotonic in n, so every bound is applied to n_rpm.
+        # A table saved before these columns existed has none of them: no bound (NaN).
         if mdot_air_kg_per_s > 1e-6:
             min_pct, max_pct, min_p_kw, max_p_kw = (
-                self._get_element_param(prosumer, name)
-                for name in ('min_fan_speed_pct', 'max_fan_speed_pct', 'min_p_fan_kw', 'max_p_fan_kw'))
+                np.nan if value is None else float(value)
+                for value in (self._get_element_param(prosumer, name)
+                              for name in ('min_fan_speed_pct', 'max_fan_speed_pct', 'min_p_fan_kw', 'max_p_fan_kw')))
             for bound, pick in ((min_pct / 100. * n_nom_rpm, max), (max_pct / 100. * n_nom_rpm, min),
                                 (np.cbrt(min_p_kw / a), max), (np.cbrt(max_p_kw / a), min)):
                 if not np.isnan(bound):
