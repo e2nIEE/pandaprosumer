@@ -18,9 +18,9 @@ from .test_partial_energy_system import (
     START,
     _energy_system_with_period,
     _period_end,
-    _pipes_network,
     _self_contained_prosumer,
 )
+from .test_network_coupling import _create_pipes_network as _pipes_network
 
 
 def _energy_system():
