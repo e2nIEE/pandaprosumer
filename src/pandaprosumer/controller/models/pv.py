@@ -1,3 +1,5 @@
+import numpy as np
+
 from pandaprosumer.controller.base import BasicProsumerController
 
 
@@ -164,6 +166,7 @@ class PvProductionController(BasicProsumerController):
              - If ``solar_elevation_deg < 0`` → ``p_w := 0``.
              - If ``p_w < 0`` → ``p_w := 0``.
              - If ``p_w > peakpower_kw * 1000`` → clip to that value.
+        -Report the weather inputs nothing is mapped into as 0.
         -Store the corrected values as the controller's results via
            ``self.finalize()``.
 
@@ -176,6 +179,11 @@ class PvProductionController(BasicProsumerController):
 
         result = self.inputs.copy()
         nb_elements = result.shape[0]
+        # The weather inputs are passed through as results. A PV fed with its power only (a yield computed
+        # beforehand, mapped into `p_w`) has none: report them as 0 instead of failing on NaN results.
+        # A missing `p_w` stays NaN and still fails.
+        passed_through = [i for i in range(result.shape[1]) if i != self._idx_p_w]
+        result[:, passed_through] = np.nan_to_num(result[:, passed_through], nan=0.0)
 
         for e in range(nb_elements):
             p_w = result[e, self._idx_p_w]  # [W]

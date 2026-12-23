@@ -40,24 +40,61 @@ def run_loop(energy_system, ts_variables, run_control_fct=run_control, output_wr
         run_time_step(energy_system, time_step, ts_variables, run_control_fct, output_writer_fct, **kwargs)
 
 
-def run_timeseries(energy_system, period_index, continue_on_divergence=False, verbose=True, step_pipeflow=True,
-                   **kwargs):
+def _transient_options(energy_system, resolution_s, transient, kwargs):
+    """
+    The `transient` / `dt` keyword arguments of the run functions, or {} for a steady-state run.
+
+    `transient=None` reads the nets: the run is transient when a pandapipes net was set up for it
+    (``pandapipes.set_user_pf_options(net, transient=True, dt=...)``). `dt` only matters to a run without
+    `StepPipeflow`: it defaults to the shortest `dt` of the nets, else to the period's resolution.
+    """
+    pipe_nets = [net for net in energy_system['nets'].values() if isinstance(net, pandapipesNet)]
+    user_options = [net.get('user_pf_options') or {} for net in pipe_nets]
+    if transient is None:
+        transient = any(options.get('transient') for options in user_options)
+    if not transient or not pipe_nets:
+        return {}
+    own_dts = [options['dt'] for options in user_options if options.get('dt')]
+    return {'transient': True, 'dt': kwargs.pop('dt', None) or (min(own_dts) if own_dts else resolution_s)}
+
+
+def run_timeseries(energy_system, period_index=None, continue_on_divergence=False, verbose=True, step_pipeflow=True,
+                   transient=None, **kwargs):
     """
     Run the energy system over its period `period_index`.
 
+    ``run_timeseries(energy_system)`` is enough for an energy system with one period: the run is transient when
+    its pandapipes nets were set up for it, each net solved with its own `dt`.
+
+    :param period_index: index of the period in `energy_system.period`. Left out, the energy system must hold
+        exactly one period.
+    :type period_index: int, default: None
     :param step_pipeflow: solve every pandapipes net with a `StepPipeflow` (one transient state per time step
         whatever the number of solves, unchanged inputs skip the solve; a net whose own `dt` is shorter than the
         period's resolution is solved in that many sub-steps per time step). A net that was already solved when the
         run starts also skips the initial pipeflow of each step: the controllers read the state at the end of the
         previous step and the levels solve the step. False restores pandapipes' plain `pipeflow` and the initial run.
     :type step_pipeflow: bool, default: True
-    :param kwargs: additional keyword arguments handed to each run function (e.g. ``transient=True, dt=...``)
+    :param transient: True for a transient run of the pandapipes nets (the time step is the period's resolution;
+        a net with a shorter own `dt`, ``pandapipes.set_user_pf_options(net, dt=...)``, is solved in sub-steps),
+        False for a steady state at every step. None (default) follows the nets: transient when one of them has
+        ``transient=True`` in its user pipeflow options.
+    :type transient: bool, default: None
+    :param kwargs: additional keyword arguments handed to each run function (`dt` is only needed with
+        ``step_pipeflow=False``)
     """
+    if period_index is None:
+        if len(energy_system.period) != 1:
+            raise ValueError(f"The energy system has {len(energy_system.period)} periods: "
+                             "give the period_index of the one to run.")
+        period_index = energy_system.period.index[0]
     start = energy_system.period.at[period_index, 'start']
     end = energy_system.period.at[period_index, 'end']
     resol = int(energy_system.period.at[period_index, 'resolution_s'])
     tz = energy_system.period.at[period_index, 'timezone']
     dur = pd.date_range(start, end, freq='%ss' % resol, tz=tz)
+
+    kwargs.update(_transient_options(energy_system, resol, transient, kwargs))
 
     ts_variables = init_time_series(energy_system, dur, continue_on_divergence, verbose)
 

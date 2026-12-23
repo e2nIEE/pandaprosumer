@@ -384,3 +384,23 @@ class TestPV:
         expected = inputs[0].copy()
         expected[0] = 0.0
         assert result == pytest.approx(expected, rel=1e-9)
+
+    def test_a_pv_fed_with_its_power_only_reports_the_weather_as_zero(self):
+        """A yield computed beforehand is mapped into `p_w` alone: the unmapped weather inputs are 0, not NaN."""
+        pros, pv_ctrl = self._make_pv_controller(peakpower_kw=5.0)
+        inputs = np.full((1, 8), np.nan)
+        inputs[0, 0] = 1000.0  # p_w [W]
+
+        pv_ctrl.inputs = inputs
+        pv_ctrl.time_step(pros, "2020-01-01 08:00:00")
+        pv_ctrl.control_step(pros)
+
+        assert pv_ctrl.step_results[0] == pytest.approx([1000.0, 0, 0, 0, 0, 0, 0, 0])
+
+    def test_a_pv_without_power_still_fails(self):
+        pros, pv_ctrl = self._make_pv_controller(peakpower_kw=5.0)
+        pv_ctrl.inputs = np.full((1, 8), np.nan)
+        pv_ctrl.time_step(pros, "2020-01-01 08:00:00")
+
+        with pytest.raises(ValueError, match="NaN"):
+            pv_ctrl.control_step(pros)
