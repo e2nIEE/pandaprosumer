@@ -1261,6 +1261,61 @@ class TestHeatPumpEvaporatorSeriesBoost:
         assert plain['hp']['t_evap_in_c'].tolist() == [30., 30.]
         assert plain['hd']['q_uncovered_kw'].abs().max() < 1e-6
 
+    def test_the_unit_heats_the_source_stream_by_the_boost(self):
+        res = _run_plant(300., {**_GAME_HP, 'evap_boost_k': 10.}, source=_SOURCE, boiler=_BOILER)
+        hp, gb, hd = res['hp'], res['gb'], res['hd']
+        # The boiler heats exactly the source stream, from the source temperature by the boost
+        assert gb['t_in_c'].tolist() == pytest.approx([30., 30.])
+        assert gb['t_out_c'].tolist() == pytest.approx([40., 40.])
+        assert gb['mdot_kg_per_s'].tolist() == pytest.approx([12., 12.])
+        assert gb['q_kw'].tolist() == pytest.approx([_water_heat_kw(12., 30., 40.)] * 2, rel=1e-3)
+        # The evaporator gets the boosted stream (all of it, the part it does not draw is bypassed)
+        assert hp['t_evap_in_c'].tolist() == pytest.approx([40., 40.])
+        assert hp['mdot_evap_kg_per_s'].tolist() == pytest.approx([12., 12.])
+        assert (hp['t_evap_out_c'] < hp['t_evap_in_c']).all()
+        assert hp['q_evap_kw'].tolist() == pytest.approx(
+            [_water_heat_kw(12., t_out, 40.) for t_out in hp['t_evap_out_c']], rel=1e-6)
+        assert hd['q_uncovered_kw'].abs().max() < 1e-6
+
+    def test_the_boost_raises_the_cop(self):
+        params = {**_GAME_HP, 'max_cop': np.nan}
+        plain = _run_plant(300., params, source=_SOURCE)
+        boosted = _run_plant(300., {**params, 'evap_boost_k': 10.}, source=_SOURCE, boiler=_BOILER)
+        assert (boosted['hp']['cop'] > plain['hp']['cop'] + 0.5).all()
+        assert (boosted['hp']['p_comp_kw'] < plain['hp']['p_comp_kw']).all()
+
+    def test_the_unit_is_asked_at_every_step(self):
+        """The request does not come from the previous step's evaporator state: every step heats the stream."""
+        res = _run_plant(300., {**_GAME_HP, 'evap_boost_k': 10.}, source=_SOURCE, boiler=_BOILER, steps=4)
+        assert res['gb']['q_kw'].tolist() == pytest.approx([_water_heat_kw(12., 30., 40.)] * 4, rel=1e-3)
+
+    def test_an_undersized_unit_leaves_the_rest_of_the_stream_unheated(self):
+        res = _run_plant(300., {**_GAME_HP, 'evap_boost_k': 10.}, source=_SOURCE,
+                         boiler={**_BOILER, 'max_q_kw': 100.})
+        hp, gb, hd = res['hp'], res['gb'], res['hd']
+        assert gb['q_kw'].tolist() == pytest.approx([100., 100.], rel=1e-3)
+        assert (gb['mdot_kg_per_s'] < 12.).all()
+        # The evaporator gets the whole source stream: the heated part mixed with the unheated rest
+        assert hp['mdot_evap_kg_per_s'].tolist() == pytest.approx([12., 12.])
+        t_mix_c = 30. + 10. * gb['mdot_kg_per_s'] / 12.
+        assert hp['t_evap_in_c'].tolist() == pytest.approx(t_mix_c.tolist(), abs=1e-3)
+        assert ((hp['t_evap_in_c'] > 30.) & (hp['t_evap_in_c'] < 40.)).all()
+        assert hd['q_uncovered_kw'].abs().max() < 1e-6
+
+    def test_an_idle_unit_leaves_the_whole_stream_unheated(self):
+        res = _run_plant(300., {**_GAME_HP, 'evap_boost_k': 10.}, source=_SOURCE,
+                         boiler={**_BOILER, 'in_service': False})
+        hp, hd = res['hp'], res['hd']
+        assert hp['t_evap_in_c'].tolist() == pytest.approx([30., 30.])
+        assert hp['mdot_evap_kg_per_s'].tolist() == pytest.approx([12., 12.])
+        assert (hp['q_cond_kw'] > 0).all()
+        assert hd['q_uncovered_kw'].abs().max() < 1e-6
+
+    def test_no_condenser_demand_asks_the_unit_for_nothing(self):
+        res = _run_plant(0., {**_GAME_HP, 'evap_boost_k': 10.}, source=_SOURCE, boiler=_BOILER)
+        assert res['gb']['q_kw'].tolist() == pytest.approx([0., 0.])
+        assert res['hp']['q_cond_kw'].tolist() == pytest.approx([0., 0.])
+
     def test_without_the_source_flow_the_boost_is_off(self):
         """``t_evap_in_c`` mapped but no source flow: the unit is the evaporator's source, as without the boost."""
         boosted = _run_plant(300., {**_GAME_HP, 'evap_boost_k': 10., 'delta_t_hot_default_c': 45.},

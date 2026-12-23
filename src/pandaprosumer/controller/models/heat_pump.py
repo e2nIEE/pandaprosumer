@@ -68,11 +68,72 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         self.delta_t_evap_previous_c = np.nan
         # Whether the ShadowedInputWarning was already emitted (once per controller, not once per step)
         self._warned_shadowed_t_evap_in = False
+        # The source stream of the series boost during the current control step (see _series_boost), or None
+        self._boost_stream = None
 
         self._check_min_on_time(prosumer, 'min_p_comp_kw')
 
+    def _series_boost(self, prosumer):
+        """
+        The source stream of the series boost, ``(t_source_c, mdot_source_kg_per_s, boost_k)``, or None when the
+        boost is off.
+
+        The boost is on when the element's ``evap_boost_k`` is set and both the source temperature
+        (``t_evap_in_c``) and its flow (``mdot_evap_source_kg_per_s``) are mapped: the source stream flows through
+        the unit on the evaporator's fluid input, which raises it by ``evap_boost_k``, then through the evaporator.
+        """
+        boost_k = self._get_element_param(prosumer, 'evap_boost_k')
+        try:
+            boost_k = float(boost_k)
+        except (TypeError, ValueError):
+            return None
+        if not np.isfinite(boost_k):
+            return None
+        t_source_c = self._get_input("t_evap_in_c")
+        mdot_source_kg_per_s = self._source_flow_kg_per_s()
+        if np.isnan(t_source_c) or np.isnan(mdot_source_kg_per_s):
+            return None
+        self._check(mdot_source_kg_per_s >= 0, f"mdot_evap_source_kg_per_s is negative ({mdot_source_kg_per_s})",
+                    prosumer)
+        return float(t_source_c), mdot_source_kg_per_s, boost_k
+
+    def _source_flow_kg_per_s(self):
+        """The mapped ``mdot_evap_source_kg_per_s`` input, NaN when unmapped (or not declared, or inputs set
+        narrower than declared, as model tests do)."""
+        if "mdot_evap_source_kg_per_s" not in self.input_columns:
+            return np.nan
+        try:
+            return float(self._get_input("mdot_evap_source_kg_per_s"))
+        except (TypeError, ValueError, IndexError):
+            return np.nan
+
+    def _unit_stream(self):
+        """``(t_c, mdot_kg_per_s)`` the unit on the evaporator's fluid input delivered: no flow when it delivered
+        nothing (an idle or out of service unit)."""
+        t_unit_c = self.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY]
+        mdot_unit_kg_per_s = self.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY]
+        if np.isnan(t_unit_c) or np.isnan(mdot_unit_kg_per_s) or mdot_unit_kg_per_s <= 0:
+            return np.nan, 0.
+        return float(t_unit_c), float(mdot_unit_kg_per_s)
+
+    def _boosted_inlet(self):
+        """
+        ``(t_c, mdot_kg_per_s)`` at the evaporator inlet in series boost mode: what the unit delivered, mixed with
+        the rest of the source stream, unheated (all of it when the unit delivered nothing).
+        """
+        t_source_c, mdot_source_kg_per_s, _ = self._boost_stream
+        t_unit_c, mdot_unit_kg_per_s = self._unit_stream()
+        mdot_rest_kg_per_s = max(mdot_source_kg_per_s - mdot_unit_kg_per_s, 0.)
+        if mdot_unit_kg_per_s <= 0:
+            return t_source_c, mdot_rest_kg_per_s
+        t_inlet_c = mix_temperature_c(self.evap_fluid, [mdot_unit_kg_per_s, mdot_rest_kg_per_s],
+                                      [t_unit_c, t_source_c], t_ref_c=t_source_c)
+        return t_inlet_c, mdot_unit_kg_per_s + mdot_rest_kg_per_s
+
     @property
     def _t_evap_in_c(self):
+        if self._boost_stream is not None:
+            return self._boosted_inlet()[0]
         if not np.isnan(self.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY]):
             return self.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY]
         else:
@@ -84,7 +145,8 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         fluid's temperature wins and the mapped value is ignored. A ``t_evap_in_c`` given as a static
         element parameter is not reported - it is a default, not a conflicting mapping.
         """
-        if self._warned_shadowed_t_evap_in:
+        if self._warned_shadowed_t_evap_in or self._boost_stream is not None:
+            # In series boost mode the fluid is the source stream heated by the unit: both are intended
             return
         t_fluid_c = self.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY]
         t_mapped_c = self._get_input("t_evap_in_c")
@@ -100,6 +162,8 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
 
     @property
     def _mdot_evap_in_kg_per_s(self):
+        if self._boost_stream is not None:
+            return self._boosted_inlet()[1]
         if not np.isnan(self.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY]):
             return self.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY]
         else:
@@ -113,6 +177,14 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         :return: A Tuple (Feed temperature, return temperature and mass flow)
         """
         t_feed_demand_c, t_return_demand_c, mdot_demand_kg_per_s = self.t_m_to_deliver(prosumer)
+        boost_stream = self._series_boost(prosumer)
+        if boost_stream is not None:
+            # Series boost: at every step, ask the unit to heat the source stream by the boost (nothing when the
+            # condenser has no demand). Its return is the source stream, whatever the evaporator does with it
+            t_source_c, mdot_source_kg_per_s, boost_k = boost_stream
+            if not np.sum(mdot_demand_kg_per_s) > 0:
+                mdot_source_kg_per_s = 0.
+            return t_source_c + boost_k, t_source_c, mdot_source_kg_per_s
         if not np.isnan(self.t_previous_evap_out_c):
             return self.t_previous_evap_in_c, self.t_previous_evap_out_c, self.mdot_previous_evap_kg_per_s
         else:
@@ -507,6 +579,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
             return
 
         super().control_step(prosumer)
+        self._boost_stream = self._series_boost(prosumer)
 
         if not self._are_initiators_converged(prosumer):
             # If some of the initiators are not converged, do not run the control step
@@ -681,20 +754,22 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         if not np.isnan(max_t_cond_out_c):
             self._check(t_cond_out_c <= max_t_cond_out_c, f"t_cond_out_c is higher than the maximum ({t_cond_out_c} > {max_t_cond_out_c})", prosumer)
 
-        if np.isnan(self.t_keep_return_c) or mdot_evap_kg_per_s == 0 or abs(t_evap_out_c - self.t_keep_return_c) < TEMPERATURE_CONVERGENCE_THRESHOLD_C or len(self._get_mapped_initiators_on_same_level(prosumer)) == 0:
+        if self._boost_stream is not None:
+            # Series boost: the unit's inlet is the source stream, not the evaporator outlet (which leaves with the
+            # source stream): the unit gets back the return it was promised, no reapply
+            t_source_c = self._boost_stream[0]
+            mdot_unit_kg_per_s = self._unit_stream()[1]
+            self._check_return_contract(prosumer, t_source_c, mdot_unit_kg_per_s,
+                                        float(self.evap_fluid.get_heat_capacity(
+                                            CELSIUS_TO_K + (t_source_c + self.t_keep_return_c) / 2)) / 1e3)
+            self._finalize_converged(prosumer, result, result_fluid_mix, p_comp_kw, t_evap_in_c, t_evap_out_c)
+        elif np.isnan(self.t_keep_return_c) or mdot_evap_kg_per_s == 0 or abs(t_evap_out_c - self.t_keep_return_c) < TEMPERATURE_CONVERGENCE_THRESHOLD_C or len(self._get_mapped_initiators_on_same_level(prosumer)) == 0:
             # If the actual output temperature is the same as the promised one, the storage is correctly applied.
             # An evaporator source on another level is not rerun: report a return that differs from its promise
             self._check_return_contract(prosumer, t_evap_out_c, mdot_evap_kg_per_s,
                                         float(self.evap_fluid.get_heat_capacity(
                                             CELSIUS_TO_K + (t_evap_out_c + self.t_keep_return_c) / 2)) / 1e3)
-            self.finalize(prosumer, result, result_fluid_mix)
-            self.applied = True
-            # The previous evaporator values are the state of the rerun loop within a time step: reset once converged
-            self.t_previous_evap_out_c = np.nan
-            self.t_previous_evap_in_c = np.nan
-            self.mdot_previous_evap_kg_per_s = np.nan
-            self.p_comp_previous_kw = p_comp_kw  # Store the last compressor power value
-            self.delta_t_evap_previous_c = t_evap_in_c - t_evap_out_c
+            self._finalize_converged(prosumer, result, result_fluid_mix, p_comp_kw, t_evap_in_c, t_evap_out_c)
         else:
             # Else, reapply the upstream controllers with the new temperature so no energy appears or disappears
             self._unapply_initiators(prosumer)
@@ -704,3 +779,14 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
             # self.p_comp_previous_kw = p_comp_kw
             self.input_mass_flow_with_temp = {FluidMixMapping.TEMPERATURE_KEY: np.nan,
                                               FluidMixMapping.MASS_FLOW_KEY: np.nan}
+
+    def _finalize_converged(self, prosumer, result, result_fluid_mix, p_comp_kw, t_evap_in_c, t_evap_out_c):
+        """Finalize the converged time step and keep the state the next one starts from."""
+        self.finalize(prosumer, result, result_fluid_mix)
+        self.applied = True
+        # The previous evaporator values are the state of the rerun loop within a time step: reset once converged
+        self.t_previous_evap_out_c = np.nan
+        self.t_previous_evap_in_c = np.nan
+        self.mdot_previous_evap_kg_per_s = np.nan
+        self.p_comp_previous_kw = p_comp_kw  # Store the last compressor power value
+        self.delta_t_evap_previous_c = t_evap_in_c - t_evap_out_c
