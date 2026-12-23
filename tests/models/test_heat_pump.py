@@ -510,6 +510,33 @@ class TestHeatPump:
         assert res["mdot_evap_kg_per_s"] == 0
         assert res["t_evap_out_c"] == pytest.approx(20)
 
+    @pytest.mark.parametrize("mode", ["lorenz", "carnot"])
+    def test_controller_run_control_reverse_path_keeps_cop_mode(self, mode):
+        """
+        A fixed evaporator flow short of the one the heat pump needs (reverse path) gives the COP of the
+        same mode as the forward path, for the same temperatures.
+        """
+        def run(mdot_evap_kg_per_s):
+            prosumer = create_empty_prosumer_container()
+            params = dict(_default_argument(), max_cop=np.nan, mode=mode)
+            hp_controller_idx = create_controlled_heat_pump(prosumer, order=0, period=_default_period(prosumer),
+                                                            **params)
+            hp_controller = prosumer.controller.iloc[hp_controller_idx].object
+            hp_controller.inputs = np.array([[30]])
+            hp_controller.input_mass_flow_with_temp[FluidMixMapping.TEMPERATURE_KEY] = 30
+            hp_controller.input_mass_flow_with_temp[FluidMixMapping.MASS_FLOW_KEY] = mdot_evap_kg_per_s
+            hp_controller.t_m_to_deliver = lambda x: (70, 40, [5])
+            hp_controller.time_step(prosumer, "2020-01-01 00:00:00")
+            hp_controller.control_step(prosumer)
+            return dict(zip(hp_controller.result_columns, hp_controller.step_results[0]))
+
+        forward = run(1000.)
+        reverse = run(.5)
+        assert reverse["mdot_evap_kg_per_s"] == pytest.approx(.5)
+        assert reverse["q_cond_kw"] < forward["q_cond_kw"]
+        assert reverse["cop"] == pytest.approx(forward["cop"], rel=1e-9)
+        assert reverse["q_cond_kw"] == pytest.approx(reverse["p_comp_kw"] * reverse["cop"], rel=1e-9)
+
     def test_controller_run_control_demand_lower_mass_flow(self):
         """
         Test the Heat Pump controller with a demand

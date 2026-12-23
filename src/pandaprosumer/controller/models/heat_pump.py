@@ -216,6 +216,20 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
             raise ValueError(f"Heat pump '{self.name}': unknown COP mode '{mode}', expected 'carnot' or 'lorenz'")
         return mode
 
+    @staticmethod
+    def _cop_hp(cop_mode, carnot_efficiency, pinch_c, t_cond_in_c, t_cond_out_c, t_evap_in_c, t_evap_out_c):
+        """
+        COP of the heat pump for streams with a temperature lift. 'carnot' only sees the condenser outlet
+        temperature (plus the pinch); 'lorenz' uses the log-mean temperatures of the condenser and evaporator
+        streams, so a colder return raises the COP.
+        """
+        if cop_mode == 'carnot':
+            return carnot_efficiency * (t_cond_out_c + pinch_c + CELSIUS_TO_K) / (t_cond_out_c - t_evap_in_c)
+        # Log-mean temperatures in K (the difference is the same in C and K)
+        mean_th_k = (t_cond_out_c - t_cond_in_c) / log((t_cond_out_c + CELSIUS_TO_K) / (t_cond_in_c + CELSIUS_TO_K))
+        mean_tc_k = (t_evap_in_c - t_evap_out_c) / log((t_evap_in_c + CELSIUS_TO_K) / (t_evap_out_c + CELSIUS_TO_K))
+        return carnot_efficiency * mean_th_k / (mean_th_k - mean_tc_k)
+
     def _calculate_heat_pump(self, prosumer, mdot_cond_kg_per_s, t_cond_out_c, t_cond_in_c, t_evap_in_c, pinch_c):
         """
         Main method for Heat Pump physical calculation during one time step
@@ -273,12 +287,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
         # 3.-5. COP and compressor power. 'lorenz' (the default) uses the log-mean temperatures of the
         # condenser and evaporator streams, so a colder return raises the COP; 'carnot' only sees the
         # condenser outlet temperature
-        if cop_mode == 'carnot':
-            cop_carnot = (t_cond_out_c + pinch_c + CELSIUS_TO_K) / (t_cond_out_c - t_evap_in_c)
-            cop_hp = carnot_efficiency * cop_carnot
-        else:
-            cop_lorenz = mean_th_k / (mean_th_k - mean_tc_k)
-            cop_hp = carnot_efficiency * cop_lorenz
+        cop_hp = self._cop_hp(cop_mode, carnot_efficiency, pinch_c, t_cond_in_c, t_cond_out_c, t_evap_in_c, t_evap_out_c)
         p_comp_kw = q_cond_kw / cop_hp
 
         # 6. Calculate power of evaporator Q_evap
@@ -444,9 +453,9 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
 
         q_evap_kw = mdot_evap_kg_per_s * cp_evap_kj_per_kgk * (t_evap_in_c - t_evap_out_c)
 
-        # FixMe: Is it okay to use the condenser input temperature ?
-        cop_carnot = (t_cond_out_c + pinch_c + CELSIUS_TO_K) / (t_cond_out_c - t_evap_in_c)
-        cop_hp = carnot_efficiency * cop_carnot
+        # Same COP mode as the forward calculation, at the same temperatures
+        cop_hp = self._cop_hp(self._cop_mode(prosumer), carnot_efficiency, pinch_c,
+                              t_cond_in_c, t_cond_out_c, t_evap_in_c, t_evap_out_c)
 
         # Enforce max_cop here too: q_evap is fixed, so p_comp (and q_cond) rise.
         max_cop = self._get_element_param(prosumer, 'max_cop')
@@ -641,6 +650,7 @@ class HeatPumpController(MinOnOffTimeMixin, BasicProsumerController):
 
         # Forced ON at near-zero duty, COP < 1 makes q_evap slightly negative: floor it at 0, so no
         # heat is drawn from the source (no flow on a free source, a fixed supplied flow is bypassed).
+        # q_cond and p_comp are kept: q_cond < p_comp, the difference is lost by the compressor (no heat created)
         if q_evap_kw < 0.0:
             assert q_evap_kw > -5.0, (
                 f"Heat Pump {self.name} q_evap_kw grossly negative ({q_evap_kw}) "
