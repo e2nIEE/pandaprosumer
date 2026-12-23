@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from pandaprosumer import create_empty_prosumer_container, create_period, create_controlled_stratified_heat_storage
-from pandaprosumer.controller.models.stratified_heat_storage import MIN_USEFUL_MARGIN_K
+from pandaprosumer.controller.models.fluid_mix_heat_storage import MIN_USEFUL_MARGIN_K
 
 
 def _controller():

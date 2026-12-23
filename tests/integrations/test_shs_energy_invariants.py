@@ -19,7 +19,7 @@ from pandaprosumer import (
     create_controlled_heat_demand,
 )
 from pandaprosumer.controller.models import stratified_heat_storage as shs_module
-from pandaprosumer.controller.models.stratified_heat_storage import MIN_USEFUL_MARGIN_K
+from pandaprosumer.controller.models.fluid_mix_heat_storage import MIN_USEFUL_MARGIN_K
 from pandaprosumer.mapping import FluidMixMapping, GenericMapping
 from pandaprosumer.run_time_series import run_timeseries
 
