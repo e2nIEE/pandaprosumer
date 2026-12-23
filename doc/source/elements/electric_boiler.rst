@@ -98,8 +98,9 @@ It is a tankless electric water heater that heats water on demand.
     \end{align*}
 
 If the power consumption is higher than the maximum power of the boiler P_{\text{el}_\text{max}}, the power
-consumption is set to the maximum power, and the actual output temperature  :math:`T_\text{feed}` that can
-be reached is calculated based on the maximum power.
+consumption is set to the maximum power, and the boiler keeps the requested output temperature
+:math:`T_\text{feed}` but delivers the smaller mass flow that power can heat. The return its responders then
+give back for that flow is solved by the return temperature solver.
 
 The model also supports additional constraints:
 

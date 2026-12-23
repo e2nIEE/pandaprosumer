@@ -1,8 +1,12 @@
 """Return temperature of a producer that cannot deliver all the mass flow its responders ask for."""
 
+import logging
+
 import numpy as np
 
-from pandaprosumer.constants import TEMPERATURE_CONVERGENCE_THRESHOLD_C
+from pandaprosumer.constants import TEMPERATURE_CONVERGENCE_THRESHOLD_C, MAX_RERUN
+
+logger = logging.getLogger(__name__)
 
 
 class ReturnTemperatureSolver:
@@ -17,10 +21,14 @@ class ReturnTemperatureSolver:
     bracket stops halving. ``g`` may jump (a storage's discharge gates), hence the stop on the bracket width.
 
     :param threshold_c: Converged once ``|g(t) - t|``, or the bracket around the root, is at most this (°C)
+    :param max_passes: After this many passes without convergence, keep the last return tried with a warning
+        (default ``MAX_RERUN``, the limit of the producers' rerun loops, which then never raise because of it)
     """
 
-    def __init__(self, threshold_c=TEMPERATURE_CONVERGENCE_THRESHOLD_C):
+    def __init__(self, threshold_c=TEMPERATURE_CONVERGENCE_THRESHOLD_C, max_passes=MAX_RERUN):
         self.threshold_c = threshold_c
+        self.max_passes = max_passes
+        self._passes = 0
         self.started = False
         self._previous = None
         self._below_c = -np.inf
@@ -40,6 +48,11 @@ class ReturnTemperatureSolver:
         if abs(h_c) <= self.threshold_c:
             return None
         self.started = True
+        self._passes += 1
+        if self._passes >= self.max_passes:
+            logger.warning("Return temperature not converged after %d passes: keeping %.3f °C (the responders "
+                           "give back %.3f °C)", self._passes, t_tried_c, t_mixed_c)
+            return None
         if len(t_returns_c) > 0:
             # a mix can equal the coldest or the warmest return (all the flow to one responder):
             # those bounds are admissible guesses, unlike a bound already tried

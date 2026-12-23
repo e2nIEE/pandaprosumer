@@ -115,3 +115,21 @@ class TestReturnTemperatureSolver:
         root_c, n_passes = _solve(g, 53.6)
         assert root_c == pytest.approx(42.9, abs=0.02)
         assert n_passes <= MAX_RERUN
+
+
+def test_gives_up_with_a_warning_before_the_rerun_limit(caplog):
+    """A root the passes cannot pin down within MAX_RERUN (here a threshold far below what bisection reaches in
+    that many halvings) ends with a warning and the last return tried, so the producer's rerun loop never
+    raises because of it."""
+    solver = ReturnTemperatureSolver(threshold_c=1e-12)
+    t_c, guesses = 30., []
+    with caplog.at_level("WARNING"):
+        for _ in range(MAX_RERUN):
+            t_next_c = solver.next_guess(t_c, 50. if t_c < 41.2345 else 30., (30., 50.))
+            if t_next_c is None:
+                break
+            guesses.append(t_next_c)
+            t_c = t_next_c
+    assert t_next_c is None
+    assert len(guesses) == MAX_RERUN - 1
+    assert "not converged" in caplog.text
